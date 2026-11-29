@@ -1,0 +1,404 @@
+"""Home Assistant MQTT Discovery and throttled telemetry publisher (paho-mqtt v2)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from se_modbus.config import BatteryConfig, Config
+from se_modbus.decoder import BatteryState
+
+logger = logging.getLogger(__name__)
+
+# Sensor metadata for Home Assistant MQTT Discovery.
+# Each entry is (metric_key, display_name, extra_discovery_fields).
+SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
+    ("state", "State", {"icon": "mdi:battery-sync"}),
+    (
+        "dc_bus_voltage",
+        "DC Bus Voltage",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "active_power",
+        "Active Power",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+        },
+    ),
+    (
+        "rated_nominal_capacity",
+        "Rated Nominal Capacity",
+        {
+            "device_class": "energy_storage",
+            "state_class": "measurement",
+            "unit_of_measurement": "Wh",
+            "entity_category": "diagnostic",
+        },
+    ),
+    (
+        "full_available_capacity",
+        "Full Available Capacity",
+        {
+            "device_class": "energy_storage",
+            "state_class": "measurement",
+            "unit_of_measurement": "Wh",
+        },
+    ),
+    (
+        "remaining_energy",
+        "Remaining Energy",
+        {
+            "device_class": "energy_storage",
+            "state_class": "measurement",
+            "unit_of_measurement": "Wh",
+        },
+    ),
+    (
+        "dc_bus_current",
+        "DC Bus Current",
+        {
+            "device_class": "current",
+            "state_class": "measurement",
+            "unit_of_measurement": "A",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "max_continuous_charge_limit",
+        "Max Continuous Charge Limit",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "entity_category": "diagnostic",
+        },
+    ),
+    (
+        "max_continuous_discharge_limit",
+        "Max Continuous Discharge Limit",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "entity_category": "diagnostic",
+        },
+    ),
+    (
+        "dynamic_charge_power_limit",
+        "Dynamic Charge Power Limit",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+        },
+    ),
+    (
+        "dynamic_discharge_power_limit",
+        "Dynamic Discharge Power Limit",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+        },
+    ),
+    (
+        "max_temperature",
+        "Max Temperature",
+        {
+            "device_class": "temperature",
+            "state_class": "measurement",
+            "unit_of_measurement": "°C",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "min_temperature",
+        "Min Temperature",
+        {
+            "device_class": "temperature",
+            "state_class": "measurement",
+            "unit_of_measurement": "°C",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "avg_temperature",
+        "Average Temperature",
+        {
+            "device_class": "temperature",
+            "state_class": "measurement",
+            "unit_of_measurement": "°C",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "peak_10s_discharge_limit",
+        "Peak 10s Discharge Limit",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "entity_category": "diagnostic",
+        },
+    ),
+    (
+        "soe_percent",
+        "State of Energy",
+        {
+            "device_class": "battery",
+            "state_class": "measurement",
+            "unit_of_measurement": "%",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "soh_percent",
+        "State of Health",
+        {
+            "state_class": "measurement",
+            "unit_of_measurement": "%",
+            "icon": "mdi:battery-heart-variant",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "fault_active",
+        "Fault Active",
+        {
+            "entity_category": "diagnostic",
+            "icon": "mdi:alert-circle-outline",
+        },
+    ),
+    (
+        "fault_registers",
+        "Fault Registers",
+        {
+            "entity_category": "diagnostic",
+            "icon": "mdi:code-tags",
+        },
+    ),
+]
+
+
+def build_discovery_messages(
+    battery: BatteryConfig,
+    base_topic: str,
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """Build Home Assistant MQTT Discovery (topic, payload_dict) pairs for one battery."""
+    device_id = f"lg_resu10h_{battery.pack_id}"
+    state_topic = f"{base_topic}/battery_{battery.pack_id}/state"
+    availability_topic = f"{base_topic}/status"
+
+    device: Dict[str, Any] = {
+        "identifiers": [device_id],
+        "name": battery.name,
+        "manufacturer": "LG Chem",
+        "model": "RESU10H",
+    }
+    if battery.serial_number:
+        device["serial_number"] = battery.serial_number
+
+    messages: List[Tuple[str, Dict[str, Any]]] = []
+    for key, display_name, extra in SENSOR_DEFINITIONS:
+        topic = f"homeassistant/sensor/{device_id}/{key}/config"
+        payload: Dict[str, Any] = {
+            "name": display_name,
+            "unique_id": f"{device_id}_{key}",
+            "object_id": f"{device_id}_{key}",
+            "state_topic": state_topic,
+            "value_template": f"{{{{ value_json.{key} }}}}",
+            "availability_topic": availability_topic,
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "device": device,
+        }
+        payload.update(extra)
+        messages.append((topic, payload))
+
+    return messages
+
+
+def should_publish(
+    state: BatteryState,
+    urgent: bool,
+    interval_sec: float,
+    now: float,
+) -> bool:
+    """Return True if the battery state should be published now."""
+    if not state.telemetry and not state.faults:
+        return False
+    if urgent or state.last_published_ts == 0.0:
+        return True
+    return (now - state.last_published_ts) >= interval_sec
+
+
+class MqttPublisher:
+    """Manages MQTT connection, LWT, HA Discovery, and throttled state publishing."""
+
+    def __init__(self, config: Config) -> None:
+        import paho.mqtt.client as mqtt
+
+        self._config = config
+        self._availability_topic = f"{config.mqtt_base_topic}/status"
+        self._connected = False
+
+        self._client = mqtt.Client(
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+            client_id=f"{config.mqtt_base_topic}_sniffer",
+        )
+        if config.mqtt_user:
+            self._client.username_pw_set(config.mqtt_user, config.mqtt_password)
+
+        self._client.will_set(
+            self._availability_topic,
+            payload="offline",
+            qos=1,
+            retain=True,
+        )
+        self._client.reconnect_delay_set(min_delay=1, max_delay=60)
+        self._client.on_connect = self._on_connect
+        self._client.on_disconnect = self._on_disconnect
+
+    def start(self, stop_event: Any = None) -> None:
+        """Connect to the MQTT broker with exponential backoff and start network loop."""
+        backoff = 1.0
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return
+            try:
+                logger.info(
+                    "Connecting to MQTT broker %s:%d",
+                    self._config.mqtt_host,
+                    self._config.mqtt_port,
+                )
+                self._client.connect(
+                    self._config.mqtt_host,
+                    self._config.mqtt_port,
+                    keepalive=60,
+                )
+                self._client.loop_start()
+                return
+            except Exception as exc:
+                logger.warning(
+                    "MQTT initial connect failed (%s); retrying in %.0fs",
+                    exc,
+                    backoff,
+                )
+                if stop_event is not None:
+                    stop_event.wait(backoff)
+                else:
+                    time.sleep(backoff)
+                backoff = min(backoff * 2.0, 60.0)
+
+    def stop(self) -> None:
+        """Publish offline availability and cleanly disconnect from MQTT."""
+        try:
+            if self._connected:
+                info = self._client.publish(
+                    self._availability_topic,
+                    payload="offline",
+                    qos=1,
+                    retain=True,
+                )
+                info.wait_for_publish(timeout=2.0)
+        except Exception as exc:
+            logger.debug("Error publishing offline status during shutdown: %s", exc)
+        finally:
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+            self._client.loop_stop()
+            self._connected = False
+
+    def publish_state(
+        self,
+        battery: BatteryConfig,
+        state: BatteryState,
+        urgent: bool,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Publish battery JSON state if interval elapsed or urgent change occurred."""
+        ts = time.monotonic() if now is None else now
+        if not should_publish(state, urgent, self._config.publish_interval_sec, ts):
+            return False
+
+        topic = f"{self._config.mqtt_base_topic}/battery_{battery.pack_id}/state"
+        payload = json.dumps(state.to_payload(), separators=(",", ":"))
+
+        if self._connected:
+            result = self._client.publish(topic, payload=payload, qos=0, retain=False)
+            if result.rc != 0:
+                logger.warning("Failed to publish %s (rc=%s)", topic, result.rc)
+                return False
+            state.last_published_ts = ts
+            logger.debug(
+                "Published %s (%s): %s",
+                topic,
+                "urgent" if urgent else "periodic",
+                payload,
+            )
+            return True
+
+        logger.debug("Skipping publish to %s (MQTT disconnected)", topic)
+        return False
+
+    def _publish_discovery(self) -> None:
+        count = 0
+        for battery in self._config.batteries.values():
+            for topic, payload_dict in build_discovery_messages(
+                battery, self._config.mqtt_base_topic
+            ):
+                self._client.publish(
+                    topic,
+                    payload=json.dumps(payload_dict, separators=(",", ":")),
+                    qos=1,
+                    retain=True,
+                )
+                count += 1
+        logger.info("Published %d Home Assistant MQTT Discovery configs", count)
+
+    def _on_connect(
+        self,
+        client: Any,
+        userdata: Any,
+        flags: Any,
+        reason_code: Any,
+        properties: Any = None,
+    ) -> None:
+        if getattr(reason_code, "is_failure", False) or reason_code != 0:
+            logger.error("MQTT connection refused: %s", reason_code)
+            return
+        self._connected = True
+        logger.info("Connected to MQTT broker")
+        self._publish_discovery()
+        client.publish(
+            self._availability_topic,
+            payload="online",
+            qos=1,
+            retain=True,
+        )
+
+    def _on_disconnect(
+        self,
+        client: Any,
+        userdata: Any,
+        disconnect_flags: Any,
+        reason_code: Any,
+        properties: Any = None,
+    ) -> None:
+        self._connected = False
+        if getattr(reason_code, "is_failure", False) or reason_code != 0:
+            logger.warning("Unexpected MQTT disconnect: %s (will auto-reconnect)", reason_code)
+        else:
+            logger.info("Disconnected from MQTT broker")
