@@ -151,12 +151,14 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                             if should_publish(
                                 state, urgent, config.publish_interval_sec, now
                             ):
-                                state.last_published_ts = now
-                                print(
-                                    f"[{bat.pack_id} | slave {bat.slave_id}] "
-                                    f"{json.dumps(state.to_payload(), sort_keys=True)}",
-                                    flush=True,
-                                )
+                                payload = state.to_payload(exclude_metrics=config.exclude_metrics)
+                                if payload:
+                                    state.last_published_ts = now
+                                    print(
+                                        f"[{bat.pack_id} | slave {bat.slave_id}] "
+                                        f"{json.dumps(payload, sort_keys=True)}",
+                                        flush=True,
+                                    )
                         elif publisher is not None:
                             publisher.publish_state(bat, state, urgent=urgent, now=now)
 

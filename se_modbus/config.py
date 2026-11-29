@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,7 @@ class Config:
     publish_interval_sec: float
     tcp_timeout_sec: float
     batteries: Dict[int, BatteryConfig]  # keyed by Modbus slave_id
+    exclude_metrics: Tuple[str, ...] = ()  # empty = publish all metrics
 
 
 DEFAULT_BATTERIES: List[Dict[str, Any]] = [
@@ -108,12 +109,15 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
             if current_key not in root:
                 root[current_key] = []
             entry_text = stripped[2:].strip()
-            item: Dict[str, Any] = {}
             if ":" in entry_text:
+                item: Dict[str, Any] = {}
                 k, _, v = entry_text.partition(":")
                 item[k.strip()] = _parse_scalar(v)
-            root[current_key].append(item)
-            current_item = item
+                root[current_key].append(item)
+                current_item = item
+            else:
+                root[current_key].append(_parse_scalar(entry_text))
+                current_item = None
         elif ":" in stripped:
             k, _, v = stripped.partition(":")
             k = k.strip()
@@ -211,6 +215,17 @@ def load_config(config_path: Optional[Path] = None) -> Config:
     if mqtt_password is None:
         mqtt_password = str(mqtt_cfg.get("password") or "")
 
+    exclude_metrics: Tuple[str, ...] = ()
+    env_exclude = os.environ.get("EXCLUDE_METRICS")
+    if env_exclude is not None:
+        exclude_metrics = tuple(m.strip() for m in env_exclude.split(",") if m.strip())
+    elif "exclude_metrics" in data and data["exclude_metrics"] is not None:
+        raw_exclude = data["exclude_metrics"]
+        if isinstance(raw_exclude, (list, tuple)):
+            exclude_metrics = tuple(str(m).strip() for m in raw_exclude if str(m).strip())
+        elif isinstance(raw_exclude, str):
+            exclude_metrics = tuple(m.strip() for m in raw_exclude.split(",") if m.strip())
+
     return Config(
         waveshare_host=_env_str("WAVESHARE_HOST", str(ws_cfg.get("host") or "127.0.0.1")),
         waveshare_port=_env_int("WAVESHARE_PORT", int(ws_cfg.get("port", 4196))),
@@ -226,4 +241,5 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             "PUBLISH_INTERVAL_SEC", float(data.get("publish_interval_sec", 10.0))
         ),
         batteries=batteries,
+        exclude_metrics=exclude_metrics,
     )

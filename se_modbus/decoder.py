@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, Optional, Sequence, Tuple
 
 BLOCK_TELEMETRY_START = 201  # 0x00c9
 BLOCK_TELEMETRY_QTY = 29
@@ -126,9 +126,12 @@ class BatteryState:
 
         return False, False
 
-    def to_payload(self) -> Dict[str, Any]:
+    def to_payload(self, exclude_metrics: Optional[Collection[str]] = None) -> Dict[str, Any]:
         """Build the combined JSON state dictionary for publishing."""
         payload: Dict[str, Any] = {}
         payload.update(self.telemetry)
         payload.update(self.faults)
+        if exclude_metrics:
+            excluded = set(exclude_metrics)
+            return {k: v for k, v in payload.items() if k not in excluded}
         return payload

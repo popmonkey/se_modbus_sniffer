@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, FrozenSet, List, Optional, Tuple
 
 from se_modbus.config import BatteryConfig, Config
 from se_modbus.decoder import BatteryState
@@ -175,8 +175,12 @@ SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
         "fault_active",
         "Fault Active",
         {
+            "device_class": "problem",
             "entity_category": "diagnostic",
             "icon": "mdi:alert-circle-outline",
+            "payload_on": "true",
+            "payload_off": "false",
+            "value_template": "{{ 'true' if value_json.fault_active else 'false' }}",
         },
     ),
     (
@@ -189,15 +193,24 @@ SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
     ),
 ]
 
+BINARY_SENSOR_KEYS: FrozenSet[str] = frozenset({"fault_active"})
+ALL_METRIC_KEYS: FrozenSet[str] = frozenset(key for key, _, _ in SENSOR_DEFINITIONS)
+
+
+def _ha_component(key: str) -> str:
+    return "binary_sensor" if key in BINARY_SENSOR_KEYS else "sensor"
+
 
 def build_discovery_messages(
     battery: BatteryConfig,
     base_topic: str,
+    exclude_metrics: Optional[Collection[str]] = None,
 ) -> List[Tuple[str, Dict[str, Any]]]:
     """Build Home Assistant MQTT Discovery (topic, payload_dict) pairs for one battery."""
     device_id = f"lg_resu10h_{battery.pack_id}"
     state_topic = f"{base_topic}/battery_{battery.pack_id}/state"
     availability_topic = f"{base_topic}/status"
+    excluded = set(exclude_metrics) if exclude_metrics else set()
 
     device: Dict[str, Any] = {
         "identifiers": [device_id],
@@ -210,7 +223,10 @@ def build_discovery_messages(
 
     messages: List[Tuple[str, Dict[str, Any]]] = []
     for key, display_name, extra in SENSOR_DEFINITIONS:
-        topic = f"homeassistant/sensor/{device_id}/{key}/config"
+        if key in excluded:
+            continue
+        component = _ha_component(key)
+        topic = f"homeassistant/{component}/{device_id}/{key}/config"
         payload: Dict[str, Any] = {
             "name": display_name,
             "unique_id": f"{device_id}_{key}",
@@ -226,6 +242,27 @@ def build_discovery_messages(
         messages.append((topic, payload))
 
     return messages
+
+
+def build_removed_discovery_topics(
+    battery: BatteryConfig,
+    exclude_metrics: Optional[Collection[str]] = None,
+) -> List[str]:
+    """Return discovery topics to clear (empty retained payload) for excluded/migrated entities."""
+    device_id = f"lg_resu10h_{battery.pack_id}"
+    excluded = set(exclude_metrics) if exclude_metrics else set()
+    topics: List[str] = []
+
+    # Legacy topic from before fault_active became a binary_sensor
+    topics.append(f"homeassistant/sensor/{device_id}/fault_active/config")
+
+    if excluded:
+        for key, _, _ in SENSOR_DEFINITIONS:
+            if key in excluded:
+                component = _ha_component(key)
+                topics.append(f"homeassistant/{component}/{device_id}/{key}/config")
+
+    return topics
 
 
 def should_publish(
@@ -333,8 +370,12 @@ class MqttPublisher:
         if not should_publish(state, urgent, self._config.publish_interval_sec, ts):
             return False
 
+        payload_dict = state.to_payload(exclude_metrics=self._config.exclude_metrics)
+        if not payload_dict:
+            return False
+
         topic = f"{self._config.mqtt_base_topic}/battery_{battery.pack_id}/state"
-        payload = json.dumps(state.to_payload(), separators=(",", ":"))
+        payload = json.dumps(payload_dict, separators=(",", ":"))
 
         if self._connected:
             result = self._client.publish(topic, payload=payload, qos=0, retain=False)
@@ -354,10 +395,20 @@ class MqttPublisher:
         return False
 
     def _publish_discovery(self) -> None:
+        if self._config.exclude_metrics:
+            unknown = sorted(set(self._config.exclude_metrics) - ALL_METRIC_KEYS)
+            if unknown:
+                logger.warning(
+                    "Unknown metric(s) in exclude_metrics ignored: %s", ", ".join(unknown)
+                )
+
         count = 0
+        removed = 0
         for battery in self._config.batteries.values():
             for topic, payload_dict in build_discovery_messages(
-                battery, self._config.mqtt_base_topic
+                battery,
+                self._config.mqtt_base_topic,
+                exclude_metrics=self._config.exclude_metrics,
             ):
                 self._client.publish(
                     topic,
@@ -366,7 +417,22 @@ class MqttPublisher:
                     retain=True,
                 )
                 count += 1
-        logger.info("Published %d Home Assistant MQTT Discovery configs", count)
+            for topic in build_removed_discovery_topics(
+                battery,
+                exclude_metrics=self._config.exclude_metrics,
+            ):
+                self._client.publish(
+                    topic,
+                    payload="",
+                    qos=1,
+                    retain=True,
+                )
+                removed += 1
+        logger.info(
+            "Published %d Home Assistant MQTT Discovery configs (cleared %d)",
+            count,
+            removed,
+        )
 
     def _on_connect(
         self,

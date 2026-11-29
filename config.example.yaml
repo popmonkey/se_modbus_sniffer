@@ -16,6 +16,21 @@ mqtt:
 # State enum (reg 201) and fault_active changes publish immediately.
 publish_interval_sec: 10
 
+# Optional list of metrics to exclude (filter out) per battery.
+# Omit (or leave empty) to publish all 19 metrics by default.
+# Available metrics:
+#   state, soe_percent, soh_percent, active_power, remaining_energy,
+#   full_available_capacity, rated_nominal_capacity, dc_bus_voltage,
+#   dc_bus_current, avg_temperature, max_temperature, min_temperature,
+#   dynamic_charge_power_limit, dynamic_discharge_power_limit,
+#   max_continuous_charge_limit, max_continuous_discharge_limit,
+#   peak_10s_discharge_limit, fault_active, fault_registers
+# exclude_metrics:
+#   - rated_nominal_capacity
+#   - max_continuous_charge_limit
+#   - max_continuous_discharge_limit
+#   - peak_10s_discharge_limit
+
 batteries:
   - pack_id: "primary"
     slave_id: 15
