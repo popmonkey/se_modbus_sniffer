@@ -1,11 +1,11 @@
-"""Configuration loader from environment variables and optional .env file."""
+"""Configuration loader from config.yaml with environment variable overrides."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 @dataclass(frozen=True)
@@ -35,27 +35,115 @@ class Config:
     batteries: Dict[int, BatteryConfig]  # keyed by Modbus slave_id
 
 
-def load_dotenv_file(path: Path) -> None:
-    """Load KEY=VALUE pairs from a .env file without overriding existing env vars."""
-    if not path.is_file():
-        return
+DEFAULT_BATTERIES: List[Dict[str, Any]] = [
+    {
+        "pack_id": "primary",
+        "slave_id": 15,
+        "name": "LG Chem RESU10H Primary",
+        "serial_number": "",
+        "location": "",
+    },
+    {
+        "pack_id": "secondary",
+        "slave_id": 14,
+        "name": "LG Chem RESU10H Secondary",
+        "serial_number": "",
+        "location": "",
+    },
+]
 
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+
+def _parse_scalar(raw: str) -> Any:
+    val = raw.strip()
+    if not val or val in ("null", "~"):
+        return None
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        return val[1:-1]
+    # Strip inline comments on unquoted values
+    if " #" in val:
+        val = val.split(" #", 1)[0].strip()
+    low = val.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    try:
+        return int(val, 0)
+    except ValueError:
+        pass
+    try:
+        return float(val)
+    except ValueError:
+        return val
+
+
+def _parse_simple_yaml(text: str) -> Dict[str, Any]:
+    """Minimal fallback parser for flat/nested mappings and lists of mappings."""
+    root: Dict[str, Any] = {}
+    current_key: Optional[str] = None
+    current_item: Optional[Dict[str, Any]] = None
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        if "=" not in line:
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if indent == 0:
+            current_item = None
+            key, _, rest = stripped.partition(":")
+            key = key.strip()
+            rest = rest.strip()
+            if rest and not rest.startswith("#"):
+                root[key] = _parse_scalar(rest)
+                current_key = None
+            else:
+                current_key = key
             continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
-        if not key:
+
+        if current_key is None:
             continue
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        os.environ.setdefault(key, value)
+
+        if stripped.startswith("- "):
+            if current_key not in root:
+                root[current_key] = []
+            entry_text = stripped[2:].strip()
+            item: Dict[str, Any] = {}
+            if ":" in entry_text:
+                k, _, v = entry_text.partition(":")
+                item[k.strip()] = _parse_scalar(v)
+            root[current_key].append(item)
+            current_item = item
+        elif ":" in stripped:
+            k, _, v = stripped.partition(":")
+            k = k.strip()
+            val = _parse_scalar(v)
+            if current_item is not None and isinstance(root.get(current_key), list):
+                current_item[k] = val
+            else:
+                if current_key not in root or not isinstance(root[current_key], dict):
+                    root[current_key] = {}
+                root[current_key][k] = val
+
+    return root
+
+
+def _load_yaml_file(path: Path) -> Dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        loaded = yaml.safe_load(text)
+        return loaded if isinstance(loaded, dict) else {}
+    except ImportError:
+        return _parse_simple_yaml(text)
+
+
+def _env_str(name: str, default: str) -> str:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip()
 
 
 def _env_int(name: str, default: int) -> int:
@@ -72,51 +160,70 @@ def _env_float(name: str, default: float) -> float:
     return float(raw)
 
 
-def load_config(env_file: Optional[Path] = None) -> Config:
-    """Load configuration from an optional .env file and environment variables."""
-    if env_file is not None:
-        load_dotenv_file(env_file)
-    else:
-        # Look for .env in cwd first, then repo root
-        cwd_env = Path.cwd() / ".env"
-        repo_env = Path(__file__).resolve().parent.parent / ".env"
-        if cwd_env.is_file():
-            load_dotenv_file(cwd_env)
-        elif repo_env.is_file():
-            load_dotenv_file(repo_env)
+def _resolve_config_path(config_path: Optional[Path]) -> Optional[Path]:
+    if config_path is not None:
+        return config_path
 
-    primary_slave = _env_int("BATTERY_PRIMARY_SLAVE", 15)
-    secondary_slave = _env_int("BATTERY_SECONDARY_SLAVE", 14)
+    env_path = os.environ.get("SNIFFER_CONFIG", "").strip()
+    if env_path:
+        return Path(env_path)
+
+    repo_root = Path(__file__).resolve().parent.parent
+    for candidate in (
+        Path.cwd() / "config.yaml",
+        Path.cwd() / "config.yml",
+        repo_root / "config.yaml",
+        repo_root / "config.yml",
+    ):
+        if candidate.is_file():
+            return candidate
+
+    return None
+
+
+def load_config(config_path: Optional[Path] = None) -> Config:
+    """Load configuration from config.yaml, allowing env vars to override."""
+    data: Dict[str, Any] = {}
+    resolved = _resolve_config_path(config_path)
+    if resolved is not None:
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Configuration file not found: {resolved}")
+        data = _load_yaml_file(resolved)
+
+    ws_cfg = data.get("waveshare") or {}
+    mqtt_cfg = data.get("mqtt") or {}
+    raw_batteries = data.get("batteries", DEFAULT_BATTERIES)
 
     batteries: Dict[int, BatteryConfig] = {}
-
-    if primary_slave > 0:
-        batteries[primary_slave] = BatteryConfig(
-            pack_id="primary",
-            slave_id=primary_slave,
-            name=os.environ.get("BATTERY_PRIMARY_NAME", "LG Chem RESU10H Primary").strip(),
-            serial_number=os.environ.get("BATTERY_PRIMARY_SERIAL", "").strip(),
-            location=os.environ.get("BATTERY_PRIMARY_LOCATION", "").strip(),
+    for entry in raw_batteries:
+        slave_id = int(entry["slave_id"])
+        if slave_id <= 0:
+            continue
+        batteries[slave_id] = BatteryConfig(
+            pack_id=str(entry["pack_id"]).strip(),
+            slave_id=slave_id,
+            name=str(entry.get("name") or f"LG Chem RESU10H ({slave_id})").strip(),
+            serial_number=str(entry.get("serial_number") or "").strip(),
+            location=str(entry.get("location") or "").strip(),
         )
 
-    if secondary_slave > 0:
-        batteries[secondary_slave] = BatteryConfig(
-            pack_id="secondary",
-            slave_id=secondary_slave,
-            name=os.environ.get("BATTERY_SECONDARY_NAME", "LG Chem RESU10H Secondary").strip(),
-            serial_number=os.environ.get("BATTERY_SECONDARY_SERIAL", "").strip(),
-            location=os.environ.get("BATTERY_SECONDARY_LOCATION", "").strip(),
-        )
+    mqtt_password = os.environ.get("MQTT_PASSWORD")
+    if mqtt_password is None:
+        mqtt_password = str(mqtt_cfg.get("password") or "")
 
     return Config(
-        waveshare_host=os.environ.get("WAVESHARE_HOST", "127.0.0.1").strip(),
-        waveshare_port=_env_int("WAVESHARE_PORT", 4196),
-        mqtt_host=os.environ.get("MQTT_HOST", "127.0.0.1").strip(),
-        mqtt_port=_env_int("MQTT_PORT", 1883),
-        mqtt_user=os.environ.get("MQTT_USER", "").strip(),
-        mqtt_password=os.environ.get("MQTT_PASSWORD", ""),
-        mqtt_base_topic=os.environ.get("MQTT_BASE_TOPIC", "solaredge_rs485").strip().strip("/"),
-        publish_interval_sec=_env_float("PUBLISH_INTERVAL_SEC", 10.0),
-        tcp_timeout_sec=_env_float("TCP_TIMEOUT_SEC", 15.0),
+        waveshare_host=_env_str("WAVESHARE_HOST", str(ws_cfg.get("host") or "127.0.0.1")),
+        waveshare_port=_env_int("WAVESHARE_PORT", int(ws_cfg.get("port", 4196))),
+        tcp_timeout_sec=_env_float("TCP_TIMEOUT_SEC", float(ws_cfg.get("timeout_sec", 15.0))),
+        mqtt_host=_env_str("MQTT_HOST", str(mqtt_cfg.get("host") or "127.0.0.1")),
+        mqtt_port=_env_int("MQTT_PORT", int(mqtt_cfg.get("port", 1883))),
+        mqtt_user=_env_str("MQTT_USER", str(mqtt_cfg.get("user") or "")),
+        mqtt_password=mqtt_password,
+        mqtt_base_topic=_env_str(
+            "MQTT_BASE_TOPIC", str(mqtt_cfg.get("base_topic") or "solaredge_rs485")
+        ).strip("/"),
+        publish_interval_sec=_env_float(
+            "PUBLISH_INTERVAL_SEC", float(data.get("publish_interval_sec", 10.0))
+        ),
         batteries=batteries,
     )

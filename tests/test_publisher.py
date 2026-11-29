@@ -56,35 +56,53 @@ class TestMqttDiscoveryAndThrottling(unittest.TestCase):
         # After interval -> allowed
         self.assertTrue(should_publish(st, urgent=False, interval_sec=10.0, now=110.0))
 
-    def test_load_config_from_env_file(self) -> None:
+    def test_load_config_from_yaml_with_env_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            env_path = Path(tmpdir) / ".env"
-            env_path.write_text(
-                "WAVESHARE_HOST=10.0.0.50\n"
-                "WAVESHARE_PORT=5000\n"
-                "MQTT_HOST=10.0.0.10\n"
-                "MQTT_BASE_TOPIC=custom_se\n"
-                "PUBLISH_INTERVAL_SEC=15\n"
-                'BATTERY_PRIMARY_SERIAL="SN-12345"\n',
+            cfg_path = Path(tmpdir) / "config.yaml"
+            cfg_path.write_text(
+                "# Test config\n"
+                "waveshare:\n"
+                '  host: "10.0.0.50"\n'
+                "  port: 5000\n"
+                "  timeout_sec: 20\n"
+                "mqtt:\n"
+                '  host: "10.0.0.10"\n'
+                "  port: 1883\n"
+                '  user: "u1"\n'
+                '  password: "p1"\n'
+                '  base_topic: "custom_se"\n'
+                "publish_interval_sec: 15\n"
+                "batteries:\n"
+                '  - pack_id: "primary"\n'
+                "    slave_id: 15\n"
+                '    name: "LG Chem RESU10H Primary"\n'
+                '    serial_number: "SN-12345"\n',
                 encoding="utf-8",
             )
             keys = [
                 "WAVESHARE_HOST",
                 "WAVESHARE_PORT",
                 "MQTT_HOST",
+                "MQTT_PORT",
+                "MQTT_USER",
+                "MQTT_PASSWORD",
                 "MQTT_BASE_TOPIC",
                 "PUBLISH_INTERVAL_SEC",
-                "BATTERY_PRIMARY_SERIAL",
             ]
             saved = {k: os.environ.pop(k, None) for k in keys}
             try:
-                cfg = load_config(env_file=env_path)
+                os.environ["MQTT_HOST"] = "10.0.0.99"
+                cfg = load_config(config_path=cfg_path)
                 self.assertEqual(cfg.waveshare_host, "10.0.0.50")
                 self.assertEqual(cfg.waveshare_port, 5000)
-                self.assertEqual(cfg.mqtt_host, "10.0.0.10")
+                self.assertEqual(cfg.tcp_timeout_sec, 20.0)
+                self.assertEqual(cfg.mqtt_host, "10.0.0.99")  # env override
+                self.assertEqual(cfg.mqtt_user, "u1")
+                self.assertEqual(cfg.mqtt_password, "p1")
                 self.assertEqual(cfg.mqtt_base_topic, "custom_se")
                 self.assertEqual(cfg.publish_interval_sec, 15.0)
                 self.assertEqual(cfg.batteries[15].serial_number, "SN-12345")
+                self.assertEqual(list(cfg.batteries.keys()), [15])
             finally:
                 for k, v in saved.items():
                     if v is None:

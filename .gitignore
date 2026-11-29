@@ -1,7 +1,8 @@
 # Site-specific configuration (contains IPs, MQTT credentials, and battery serials)
-.env
-.env.*
-!.env.example
+config.yaml
+config.yml
+*.local.yaml
+*.local.yml
 
 # Python
 __pycache__/

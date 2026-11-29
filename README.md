@@ -26,12 +26,12 @@ cd /opt/se_modbus_sniffer
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-cp .env.example .env
-chmod 600 .env
-nano .env   # Set WAVESHARE_HOST, MQTT_HOST, MQTT_USER, MQTT_PASSWORD, and battery serials
+cp config.example.yaml config.yaml
+chmod 600 config.yaml
+nano config.yaml   # Set waveshare.host, mqtt.*, and battery serials
 ```
 
-> **Note:** `.env` is gitignored so your local IPs, MQTT credentials, and battery serial numbers stay out of version control.
+> **Note:** `config.yaml` is gitignored so your local IPs, MQTT credentials, and battery serial numbers stay out of version control. Any setting can also be overridden with environment variables (`WAVESHARE_HOST`, `WAVESHARE_PORT`, `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD`, `MQTT_BASE_TOPIC`, `PUBLISH_INTERVAL_SEC`).
 
 ## Test with `--dry-run`
 
@@ -69,6 +69,6 @@ journalctl -u solaredge-rs485-sniffer.service -f
 # Show logs since last boot
 journalctl -u solaredge-rs485-sniffer.service -b --no-pager
 
-# Restart after editing .env
+# Restart after editing config.yaml
 sudo systemctl restart solaredge-rs485-sniffer.service
 ```

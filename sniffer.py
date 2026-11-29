@@ -44,10 +44,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Logging verbosity (default: INFO).",
     )
     parser.add_argument(
-        "--env-file",
+        "--config",
         type=Path,
         default=None,
-        help="Optional path to a .env configuration file.",
+        help="Path to YAML configuration file (defaults to ./config.yaml if present).",
     )
     return parser.parse_args(argv)
 
@@ -193,7 +193,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
-    config = load_config(env_file=args.env_file)
+    config = load_config(config_path=args.config)
     return run_daemon(config, dry_run=args.dry_run)
 
 

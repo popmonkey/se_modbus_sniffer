@@ -1,0 +1,30 @@
+# Copy this file to config.yaml (gitignored) and fill in your site-specific values.
+
+waveshare:
+  host: "192.168.1.50"
+  port: 4196
+  timeout_sec: 15
+
+mqtt:
+  host: "192.168.1.100"
+  port: 1883
+  user: "mqtt_user"
+  password: "change_me"
+  base_topic: "solaredge_rs485"
+
+# Telemetry publish throttle interval (seconds).
+# State enum (reg 201) and fault_active changes publish immediately.
+publish_interval_sec: 10
+
+batteries:
+  - pack_id: "primary"
+    slave_id: 15
+    name: "LG Chem RESU10H Primary"
+    serial_number: "YOUR_PRIMARY_SERIAL"
+    location: "Primary"
+
+  - pack_id: "secondary"
+    slave_id: 14
+    name: "LG Chem RESU10H Secondary"
+    serial_number: "YOUR_SECONDARY_SERIAL"
+    location: "Secondary"
