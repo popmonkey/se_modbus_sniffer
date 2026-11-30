@@ -199,14 +199,17 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                     try:
                         chunk = stream.recv(1024)
                     except socket.timeout:
-                        logger.warning(
-                            "Waveshare stream stalled (no data for %.0fs); reconnecting",
-                            config.tcp_timeout_sec,
-                        )
+                        msg = f"Waveshare stream stalled (no data for {config.tcp_timeout_sec:.0f}s)"
+                        logger.warning("%s; reconnecting", msg)
+                        if publisher is not None:
+                            publisher.publish_health("stalled", msg)
                         break
 
                     if not chunk:
-                        logger.warning("Waveshare TCP stream closed by remote; reconnecting")
+                        msg = "Waveshare TCP stream closed by remote"
+                        logger.warning("%s; reconnecting", msg)
+                        if publisher is not None:
+                            publisher.publish_health("error", msg)
                         break
 
                     if not received_any:
@@ -215,6 +218,8 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
 
                     now = time.monotonic()
                     transactions = parser.feed(chunk, now=now)
+                    if transactions and publisher is not None:
+                        publisher.publish_health("online", now=now)
                     for tx in transactions:
                         if tx.function_code == FC_READ_INPUT_REGISTERS:
                             bat = config.batteries.get(tx.slave_id)
@@ -319,6 +324,8 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                     exc,
                     backoff,
                 )
+                if publisher is not None:
+                    publisher.publish_health("error", str(exc))
             finally:
                 stream.close()
 

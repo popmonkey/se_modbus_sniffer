@@ -653,6 +653,58 @@ def build_removed_bi_discovery_topics(
     ]
 
 
+HEALTH_HEARTBEAT_INTERVAL_SEC = 60.0
+HEALTH_EXPIRE_AFTER_SEC = 180
+
+
+def build_health_discovery_message(
+    base_topic: str,
+    expire_after: int = HEALTH_EXPIRE_AFTER_SEC,
+) -> Tuple[str, Dict[str, Any]]:
+    """Build Home Assistant MQTT Discovery (topic, payload_dict) for sniffer health."""
+    device_id = "solaredge_rs485_sniffer"
+    state_topic = f"{base_topic}/health"
+    availability_topic = f"{base_topic}/status"
+    topic = f"homeassistant/sensor/{device_id}/status/config"
+    payload: Dict[str, Any] = {
+        "name": "Status",
+        "unique_id": f"{device_id}_status",
+        "object_id": f"{device_id}_status",
+        "state_topic": state_topic,
+        "value_template": "{{ value_json.status }}",
+        "json_attributes_topic": state_topic,
+        "json_attributes_template": "{{ {'last_error': value_json.last_error} | tojson }}",
+        "availability_topic": availability_topic,
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "expire_after": expire_after,
+        "entity_category": "diagnostic",
+        "icon": "mdi:heart-pulse",
+        "device": {
+            "identifiers": [device_id],
+            "name": "SolarEdge RS485 Sniffer",
+            "manufacturer": "Custom",
+            "model": "RS485 Passive Modbus Sniffer",
+        },
+    }
+    return topic, payload
+
+
+def should_publish_health(
+    last_status: Optional[str],
+    last_error: Optional[str],
+    last_ts: float,
+    status: str,
+    last_error_msg: str,
+    interval_sec: float,
+    now: float,
+) -> bool:
+    """Return True if sniffer health should be published (on change or heartbeat)."""
+    if last_ts == 0.0 or status != last_status or last_error_msg != last_error:
+        return True
+    return (now - last_ts) >= interval_sec
+
+
 def should_publish_bi(
     state: BackupInterfaceState,
     urgent: bool,
@@ -702,7 +754,11 @@ class MqttPublisher:
 
         self._config = config
         self._availability_topic = f"{config.mqtt_base_topic}/status"
+        self._health_topic = f"{config.mqtt_base_topic}/health"
         self._connected = False
+        self._last_health_status: Optional[str] = None
+        self._last_health_error: Optional[str] = None
+        self._last_health_ts: float = 0.0
 
         self._client = mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -772,6 +828,42 @@ class MqttPublisher:
                 pass
             self._client.loop_stop()
             self._connected = False
+
+    def publish_health(
+        self,
+        status: str,
+        last_error: str = "none",
+        now: Optional[float] = None,
+        force: bool = False,
+    ) -> bool:
+        """Publish sniffer health/heartbeat to {base_topic}/health without DB churn."""
+        ts = time.monotonic() if now is None else now
+        if not force and not should_publish_health(
+            self._last_health_status,
+            self._last_health_error,
+            self._last_health_ts,
+            status,
+            last_error,
+            HEALTH_HEARTBEAT_INTERVAL_SEC,
+            ts,
+        ):
+            return False
+
+        self._last_health_status = status
+        self._last_health_error = last_error
+        self._last_health_ts = ts
+
+        if not self._connected:
+            return False
+
+        payload = {"status": status, "last_error": last_error}
+        self._client.publish(
+            self._health_topic,
+            payload=json.dumps(payload, separators=(",", ":")),
+            qos=0,
+            retain=False,
+        )
+        return True
 
     def publish_state(
         self,
@@ -993,6 +1085,16 @@ class MqttPublisher:
                     retain=True,
                 )
                 removed += 1
+        health_topic, health_payload = build_health_discovery_message(
+            self._config.mqtt_base_topic,
+        )
+        self._client.publish(
+            health_topic,
+            payload=json.dumps(health_payload, separators=(",", ":")),
+            qos=1,
+            retain=True,
+        )
+        count += 1
         logger.info(
             "Published %d Home Assistant MQTT Discovery configs (cleared %d)",
             count,
@@ -1019,6 +1121,12 @@ class MqttPublisher:
             qos=1,
             retain=True,
         )
+        if self._last_health_status is not None:
+            self.publish_health(
+                self._last_health_status,
+                self._last_health_error or "none",
+                force=True,
+            )
 
     def _on_disconnect(
         self,

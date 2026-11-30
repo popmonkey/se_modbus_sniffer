@@ -15,13 +15,16 @@ from se_modbus.mqtt_publisher import (
     ALL_METER_METRIC_KEYS,
     ALL_METRIC_KEYS,
     SENSOR_DEFINITIONS,
+    HEALTH_EXPIRE_AFTER_SEC,
     build_bi_discovery_messages,
     build_discovery_messages,
+    build_health_discovery_message,
     build_meter_discovery_messages,
     build_removed_bi_discovery_topics,
     build_removed_discovery_topics,
     build_removed_meter_discovery_topics,
     should_publish,
+    should_publish_health,
 )
 
 
@@ -390,6 +393,39 @@ backup_interface:
                 "homeassistant/sensor/solaredge_bi_primary/status_flags/config",
                 "homeassistant/sensor/solaredge_bi_primary/temperature/config",
             },
+        )
+
+    def test_health_discovery_and_heartbeat_throttling(self) -> None:
+        topic, payload = build_health_discovery_message(base_topic="solaredge_rs485")
+        self.assertEqual(topic, "homeassistant/sensor/solaredge_rs485_sniffer/status/config")
+        self.assertEqual(payload["unique_id"], "solaredge_rs485_sniffer_status")
+        self.assertEqual(payload["object_id"], "solaredge_rs485_sniffer_status")
+        self.assertEqual(payload["state_topic"], "solaredge_rs485/health")
+        self.assertEqual(payload["availability_topic"], "solaredge_rs485/status")
+        self.assertEqual(payload["expire_after"], HEALTH_EXPIRE_AFTER_SEC)
+        self.assertEqual(payload["value_template"], "{{ value_json.status }}")
+        self.assertEqual(payload["entity_category"], "diagnostic")
+        self.assertNotIn("force_update", payload)
+
+        # First publish always allowed
+        self.assertTrue(
+            should_publish_health(None, None, 0.0, "online", "none", 60.0, 100.0)
+        )
+        # Same status within heartbeat interval -> throttled
+        self.assertFalse(
+            should_publish_health("online", "none", 100.0, "online", "none", 60.0, 130.0)
+        )
+        # Status change -> immediate
+        self.assertTrue(
+            should_publish_health("online", "none", 100.0, "stalled", "timeout", 60.0, 130.0)
+        )
+        # Error message change -> immediate
+        self.assertTrue(
+            should_publish_health("error", "conn refused", 100.0, "error", "reset", 60.0, 110.0)
+        )
+        # Heartbeat interval elapsed -> allowed
+        self.assertTrue(
+            should_publish_health("online", "none", 100.0, "online", "none", 60.0, 160.0)
         )
 
 
