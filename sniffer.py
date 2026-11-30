@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Dict, Optional
 
+from se_modbus.bi_decoder import BackupInterfaceState
 from se_modbus.config import Config, load_config
 from se_modbus.decoder import BatteryState
 from se_modbus.discover import BusDiscoveryTracker
@@ -26,10 +27,16 @@ from se_modbus.meter_decoder import MeterState
 from se_modbus.modbus import (
     FC_READ_HOLDING_REGISTERS,
     FC_READ_INPUT_REGISTERS,
+    FC_READ_WRITE_MULTIPLE_REGISTERS,
     ModbusRTUParser,
     ReadOnlyTcpStream,
 )
-from se_modbus.mqtt_publisher import MqttPublisher, should_publish, should_publish_meter
+from se_modbus.mqtt_publisher import (
+    MqttPublisher,
+    should_publish,
+    should_publish_bi,
+    should_publish_meter,
+)
 
 logger = logging.getLogger("se_modbus_sniffer")
 
@@ -97,8 +104,8 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    if not config.batteries and not config.meters:
-        logger.error("No target batteries or meters configured; exiting.")
+    if not config.batteries and not config.meters and not config.backup_interfaces:
+        logger.error("No target batteries, meters, or backup interfaces configured; exiting.")
         return 1
 
     battery_states: Dict[int, BatteryState] = {
@@ -113,13 +120,23 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
         )
         for slave_id, meter in config.meters.items()
     }
+    bi_states: Dict[int, BackupInterfaceState] = {
+        slave_id: BackupInterfaceState(bi_id=bi.bi_id, slave_id=slave_id)
+        for slave_id, bi in config.backup_interfaces.items()
+    }
 
-    target_slaves = set(config.batteries.keys()) | set(config.meters.keys())
+    target_slaves = (
+        set(config.batteries.keys())
+        | set(config.meters.keys())
+        | set(config.backup_interfaces.keys())
+    )
     target_fcs = []
     if config.batteries:
         target_fcs.append(FC_READ_INPUT_REGISTERS)
     if config.meters:
         target_fcs.append(FC_READ_HOLDING_REGISTERS)
+    if config.backup_interfaces:
+        target_fcs.append(FC_READ_WRITE_MULTIPLE_REGISTERS)
     parser = ModbusRTUParser(target_slaves=target_slaves, target_function_codes=target_fcs)
 
     meter_interval = (
@@ -151,6 +168,15 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
             ", ".join(
                 f"{m.meter_id}=slave {m.slave_id} ({m.name})"
                 for m in config.meters.values()
+            ),
+        )
+    if config.backup_interfaces:
+        logger.info(
+            "Tracking %d Backup Interface(s): %s",
+            len(config.backup_interfaces),
+            ", ".join(
+                f"{b.bi_id}=slave {b.slave_id} ({b.name})"
+                for b in config.backup_interfaces.values()
             ),
         )
 
@@ -253,6 +279,38 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                             elif publisher is not None:
                                 publisher.publish_meter_state(meter, mstate, now=now)
 
+                        elif tx.function_code == FC_READ_WRITE_MULTIPLE_REGISTERS:
+                            bi = config.backup_interfaces.get(tx.slave_id)
+                            bstate = bi_states.get(tx.slave_id)
+                            if bi is None or bstate is None:
+                                continue
+
+                            updated, urgent = bstate.update(tx.registers)
+                            if not updated:
+                                logger.debug(
+                                    "Ignoring unhandled BI frame from slave=%d qty=%d",
+                                    tx.slave_id,
+                                    tx.quantity,
+                                )
+                                continue
+
+                            if dry_run:
+                                if should_publish_bi(
+                                    bstate, urgent, config.publish_interval_sec, now
+                                ):
+                                    payload = bstate.to_payload(
+                                        exclude_metrics=config.exclude_bi_metrics
+                                    )
+                                    if payload:
+                                        bstate.last_published_ts = now
+                                        print(
+                                            f"[bi:{bi.bi_id} | slave {bi.slave_id}] "
+                                            f"{json.dumps(payload, sort_keys=True)}",
+                                            flush=True,
+                                        )
+                            elif publisher is not None:
+                                publisher.publish_bi_state(bi, bstate, urgent=urgent, now=now)
+
             except OSError as exc:
                 if stop_event.is_set():
                     break
@@ -315,6 +373,8 @@ def run_discover(
     }
     for slave_id, meter in config.meters.items():
         known_slaves[slave_id] = f"configured meter: {meter.meter_id} / {meter.name}"
+    for slave_id, bi in config.backup_interfaces.items():
+        known_slaves[slave_id] = f"configured BI: {bi.bi_id} / {bi.name}"
 
     logger.info(
         "Starting read-only bus discovery on %s:%d for %.0fs (Ctrl-C to stop early)...",

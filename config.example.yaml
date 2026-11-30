@@ -69,3 +69,17 @@ meters:
     location: "Service Entry"
     # SolarEdge flips raw WattNode sign on the E+I grid meter so +power = export
     invert_direction: true
+
+# Optional SolarEdge Backup Interface (BI-NUSGN-01, FC 23 / 0x12345679 on Slave 96).
+# Available metrics:
+#   status_code, status_flags, grid_voltage_ll, load_voltage_ll,
+#   load_voltage_l1, load_voltage_l2, grid_frequency, error_code, temperature
+# exclude_bi_metrics:
+#   - status_flags
+
+backup_interface:
+  bi_id: "primary"
+  slave_id: 96
+  name: "SolarEdge Backup Interface"
+  serial_number: "YOUR_BI_SERIAL"
+  location: "Exterior"

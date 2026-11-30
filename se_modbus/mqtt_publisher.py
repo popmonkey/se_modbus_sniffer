@@ -7,7 +7,8 @@ import logging
 import time
 from typing import Any, Collection, Dict, FrozenSet, List, Optional, Tuple
 
-from se_modbus.config import BatteryConfig, Config, MeterConfig
+from se_modbus.bi_decoder import BackupInterfaceState
+from se_modbus.config import BackupInterfaceConfig, BatteryConfig, Config, MeterConfig
 from se_modbus.decoder import BatteryState
 from se_modbus.meter_decoder import MeterState
 
@@ -373,6 +374,95 @@ ALL_METER_METRIC_KEYS: FrozenSet[str] = frozenset(
     key for key, _, _ in METER_SENSOR_DEFINITIONS
 )
 
+BI_SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
+    (
+        "status_code",
+        "Status Code",
+        {
+            "entity_category": "diagnostic",
+            "icon": "mdi:state-machine",
+        },
+    ),
+    (
+        "status_flags",
+        "Status Flags",
+        {
+            "entity_category": "diagnostic",
+            "icon": "mdi:code-tags",
+        },
+    ),
+    (
+        "grid_voltage_ll",
+        "Grid Voltage L1-L2",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "load_voltage_ll",
+        "Backup Load Voltage L1-L2",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "load_voltage_l1",
+        "Backup Load Voltage L1",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "load_voltage_l2",
+        "Backup Load Voltage L2",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "grid_frequency",
+        "Grid Frequency",
+        {
+            "device_class": "frequency",
+            "state_class": "measurement",
+            "unit_of_measurement": "Hz",
+            "suggested_display_precision": 2,
+        },
+    ),
+    (
+        "error_code",
+        "Error Code",
+        {
+            "entity_category": "diagnostic",
+            "icon": "mdi:alert-circle-outline",
+        },
+    ),
+    (
+        "temperature",
+        "Temperature",
+        {
+            "device_class": "temperature",
+            "state_class": "measurement",
+            "unit_of_measurement": "°C",
+            "suggested_display_precision": 1,
+        },
+    ),
+]
+
+ALL_BI_METRIC_KEYS: FrozenSet[str] = frozenset(key for key, _, _ in BI_SENSOR_DEFINITIONS)
+
 
 def _ha_component(key: str) -> str:
     return "binary_sensor" if key in BINARY_SENSOR_KEYS else "sensor"
@@ -500,6 +590,78 @@ def build_removed_meter_discovery_topics(
             if key in excluded:
                 topics.append(f"homeassistant/sensor/{device_id}/{key}/config")
     return topics
+
+
+def build_bi_discovery_messages(
+    bi: BackupInterfaceConfig,
+    base_topic: str,
+    exclude_metrics: Optional[Collection[str]] = None,
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """Build Home Assistant MQTT Discovery (topic, payload_dict) pairs for a Backup Interface."""
+    device_id = f"solaredge_bi_{bi.bi_id}"
+    state_topic = f"{base_topic}/bi_{bi.bi_id}/state"
+    availability_topic = f"{base_topic}/status"
+    excluded = set(exclude_metrics) if exclude_metrics else set()
+
+    device: Dict[str, Any] = {
+        "identifiers": [device_id],
+        "name": bi.name,
+        "manufacturer": "SolarEdge",
+        "model": "BI-NUSGN-01",
+    }
+    if bi.serial_number:
+        device["serial_number"] = bi.serial_number
+
+    messages: List[Tuple[str, Dict[str, Any]]] = []
+    for key, display_name, extra in BI_SENSOR_DEFINITIONS:
+        if key in excluded:
+            continue
+        topic = f"homeassistant/sensor/{device_id}/{key}/config"
+        payload: Dict[str, Any] = {
+            "name": display_name,
+            "unique_id": f"{device_id}_{key}",
+            "object_id": f"{device_id}_{key}",
+            "state_topic": state_topic,
+            "value_template": f"{{{{ value_json.{key} }}}}",
+            "availability_topic": availability_topic,
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "device": device,
+        }
+        payload.update(extra)
+        messages.append((topic, payload))
+
+    return messages
+
+
+def build_removed_bi_discovery_topics(
+    bi: BackupInterfaceConfig,
+    exclude_metrics: Optional[Collection[str]] = None,
+) -> List[str]:
+    """Return Backup Interface discovery topics to clear for excluded entities."""
+    device_id = f"solaredge_bi_{bi.bi_id}"
+    excluded = set(exclude_metrics) if exclude_metrics else set()
+    if not excluded:
+        return []
+    return [
+        f"homeassistant/sensor/{device_id}/{key}/config"
+        for key, _, _ in BI_SENSOR_DEFINITIONS
+        if key in excluded
+    ]
+
+
+def should_publish_bi(
+    state: BackupInterfaceState,
+    urgent: bool,
+    interval_sec: float,
+    now: float,
+) -> bool:
+    """Return True if the Backup Interface state should be published now."""
+    if not state.telemetry:
+        return False
+    if urgent or state.last_published_ts == 0.0:
+        return True
+    return (now - state.last_published_ts) >= interval_sec
 
 
 def should_publish(
@@ -679,6 +841,42 @@ class MqttPublisher:
         logger.debug("Skipping publish to %s (MQTT disconnected)", topic)
         return False
 
+    def publish_bi_state(
+        self,
+        bi: BackupInterfaceConfig,
+        state: BackupInterfaceState,
+        urgent: bool,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Publish Backup Interface JSON state if interval elapsed or urgent change occurred."""
+        ts = time.monotonic() if now is None else now
+        if not should_publish_bi(state, urgent, self._config.publish_interval_sec, ts):
+            return False
+
+        payload_dict = state.to_payload(exclude_metrics=self._config.exclude_bi_metrics)
+        if not payload_dict:
+            return False
+
+        topic = f"{self._config.mqtt_base_topic}/bi_{bi.bi_id}/state"
+        payload = json.dumps(payload_dict, separators=(",", ":"))
+
+        if self._connected:
+            result = self._client.publish(topic, payload=payload, qos=0, retain=False)
+            if result.rc != 0:
+                logger.warning("Failed to publish %s (rc=%s)", topic, result.rc)
+                return False
+            state.last_published_ts = ts
+            logger.debug(
+                "Published %s (%s): %s",
+                topic,
+                "urgent" if urgent else "periodic",
+                payload,
+            )
+            return True
+
+        logger.debug("Skipping publish to %s (MQTT disconnected)", topic)
+        return False
+
     def _publish_discovery(self) -> None:
         if self._config.exclude_metrics:
             unknown = sorted(set(self._config.exclude_metrics) - ALL_METRIC_KEYS)
@@ -694,6 +892,15 @@ class MqttPublisher:
                 logger.warning(
                     "Unknown metric(s) in exclude_meter_metrics ignored: %s",
                     ", ".join(unknown_meter),
+                )
+        if self._config.exclude_bi_metrics:
+            unknown_bi = sorted(
+                set(self._config.exclude_bi_metrics) - ALL_BI_METRIC_KEYS
+            )
+            if unknown_bi:
+                logger.warning(
+                    "Unknown metric(s) in exclude_bi_metrics ignored: %s",
+                    ", ".join(unknown_bi),
                 )
 
         count = 0
@@ -738,6 +945,30 @@ class MqttPublisher:
             for topic in build_removed_meter_discovery_topics(
                 meter,
                 exclude_metrics=self._config.exclude_meter_metrics,
+            ):
+                self._client.publish(
+                    topic,
+                    payload="",
+                    qos=1,
+                    retain=True,
+                )
+                removed += 1
+        for bi in self._config.backup_interfaces.values():
+            for topic, payload_dict in build_bi_discovery_messages(
+                bi,
+                self._config.mqtt_base_topic,
+                exclude_metrics=self._config.exclude_bi_metrics,
+            ):
+                self._client.publish(
+                    topic,
+                    payload=json.dumps(payload_dict, separators=(",", ":")),
+                    qos=1,
+                    retain=True,
+                )
+                count += 1
+            for topic in build_removed_bi_discovery_topics(
+                bi,
+                exclude_metrics=self._config.exclude_bi_metrics,
             ):
                 self._client.publish(
                     topic,

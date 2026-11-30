@@ -21,6 +21,7 @@ FC_READ_HOLDING_REGISTERS = 0x03
 FC_READ_INPUT_REGISTERS = 0x04
 FC_WRITE_SINGLE_REGISTER = 0x06
 FC_WRITE_MULTIPLE_REGISTERS = 0x10
+FC_READ_WRITE_MULTIPLE_REGISTERS = 0x17
 
 MAX_MODBUS_READ_QTY = 125
 MAX_MODBUS_WRITE_QTY = 123
@@ -261,10 +262,19 @@ class ModbusRTUParser:
         if buf_len < 3:
             return "need_more"
 
-        expected_byte_count = pending.quantity * 2
-        if buf[2] != expected_byte_count:
-            # Could be a repeated master request (where buf[2] is start_addr_hi)
-            return "no_match"
+        byte_count = buf[2]
+        if pending.function_code == FC_READ_WRITE_MULTIPLE_REGISTERS:
+            # SolarEdge FC 23 responses may return fewer bytes than requested read_qty * 2
+            if byte_count < 2 or (byte_count % 2 != 0) or byte_count > (MAX_MODBUS_READ_QTY * 2):
+                return "no_match"
+            expected_byte_count = byte_count
+            reg_qty = byte_count // 2
+        else:
+            expected_byte_count = pending.quantity * 2
+            if byte_count != expected_byte_count:
+                # Could be a repeated master request (where buf[2] is start_addr_hi)
+                return "no_match"
+            reg_qty = pending.quantity
 
         frame_len = 3 + expected_byte_count + 2
         if buf_len < frame_len:
@@ -275,13 +285,13 @@ class ModbusRTUParser:
 
         # Valid slave response matching pending request!
         if self._is_target(pending.slave_id, pending.function_code):
-            regs = struct.unpack_from(f">{pending.quantity}H", buf, 3)
+            regs = struct.unpack_from(f">{reg_qty}H", buf, 3)
             transactions.append(
                 ModbusTransaction(
                     slave_id=pending.slave_id,
                     function_code=pending.function_code,
                     start_addr=pending.start_addr,
-                    quantity=pending.quantity,
+                    quantity=reg_qty,
                     registers=regs,
                     timestamp=ts,
                 )
@@ -405,8 +415,48 @@ class ModbusRTUParser:
                         return "matched"
             return "no_match"
 
-        # Any exception frame (0x81..0x90): 5 bytes
-        if fc in (0x83, 0x84, 0x86, 0x90):
+        # Read/Write Multiple Registers (0x17):
+        # Request: [slave][0x17][r_addr:2][r_qty:2][w_addr:2][w_qty:2][w_bc:1][w_data:w_bc][crc:2]
+        # Response: [slave][0x17][r_bc:1][r_data:r_bc][crc:2]
+        if fc == FC_READ_WRITE_MULTIPLE_REGISTERS:
+            if buf_len < 5:
+                return "need_more"
+            # Check master request first (min 11 + 2 = 13 bytes)
+            if buf_len >= 11:
+                r_addr, r_qty, _w_addr, w_qty, w_bc = struct.unpack_from(">HHHHB", buf, 2)
+                if (
+                    1 <= r_qty <= MAX_MODBUS_READ_QTY
+                    and 1 <= w_qty <= MAX_MODBUS_WRITE_QTY
+                    and w_bc == w_qty * 2
+                ):
+                    req_len = 11 + w_bc + 2
+                    if buf_len < req_len:
+                        return "need_more"
+                    if verify_crc16(memoryview(buf)[:req_len]):
+                        del buf[:req_len]
+                        self._pending = ModbusRequest(
+                            slave_id=slave,
+                            function_code=fc,
+                            start_addr=r_addr,
+                            quantity=r_qty,
+                            timestamp=ts,
+                        )
+                        return "matched"
+            # Otherwise check for an orphan FC 23 response
+            byte_count = buf[2]
+            if 2 <= byte_count <= (MAX_MODBUS_READ_QTY * 2) and (byte_count % 2 == 0):
+                resp_len = 3 + byte_count + 2
+                if buf_len < resp_len:
+                    return "need_more"
+                if verify_crc16(memoryview(buf)[:resp_len]):
+                    del buf[:resp_len]
+                    self._pending = None
+                    self.frames_skipped += 1
+                    return "matched"
+            return "no_match"
+
+        # Any exception frame (0x81..0x97): 5 bytes
+        if fc in (0x83, 0x84, 0x86, 0x90, 0x97):
             if buf_len < 5:
                 return "need_more"
             if verify_crc16(memoryview(buf)[:5]):

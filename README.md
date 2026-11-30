@@ -15,6 +15,8 @@ Lightweight Python 3 daemon for Raspberry Pi (3B+ / Debian / Raspberry Pi OS) th
    - **Block `1000` (`0x03e8`) × 34 registers:** `power`, `power_a/b/c`, `voltage_a/b/c`, `frequency`, `energy_net`, `energy_exported` / `energy_imported` (respects per-meter `invert_direction` so Grid E+I matches SolarEdge's `+` = export convention).
    - **Block `1038` (`0x040e`) × 6 registers:** Fast (~1s) `power_a/b/c` and total `power`.
    - **Block `1100` (`0x044c`) × 82 registers & Block `1138` (`0x0472`) × 30 registers:** `energy_imported` / `energy_exported`, `power_factor`, `reactive_power`, `apparent_power`, `current_a/b/c`.
+3. **SolarEdge Backup Interface (`BI-NUSGN-01`)** (optional `backup_interface:` in `config.yaml`, Slave `96` / `0x60`, Modbus `FC 23` tunneling SolarEdge `0x12345679` frames):
+   - **Status Response `0x2680`:** `status_code`, `status_flags` (hex), `grid_voltage_ll`, `load_voltage_ll`, `load_voltage_l1`, `load_voltage_l2`, `grid_frequency`, `error_code`, and `temperature` (immediate publish on `status_flags` or `error_code` change).
 
 By default all 19 metrics per battery and all 17 metrics per configured meter are published. To filter out unwanted metrics in Home Assistant (and automatically clear excluded entities via empty retained discovery messages), list them under `exclude_metrics:` / `exclude_meter_metrics:` in `config.yaml` (or `EXCLUDE_METRICS` / `EXCLUDE_METER_METRICS` env vars).
 

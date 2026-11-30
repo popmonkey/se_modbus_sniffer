@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from se_modbus.modbus import (
     FC_READ_HOLDING_REGISTERS,
     FC_READ_INPUT_REGISTERS,
+    FC_READ_WRITE_MULTIPLE_REGISTERS,
     FC_WRITE_MULTIPLE_REGISTERS,
     FC_WRITE_SINGLE_REGISTER,
     ModbusTransaction,
@@ -19,6 +20,7 @@ FC_LABELS: Dict[int, str] = {
     FC_READ_INPUT_REGISTERS: "FC04 ReadIn",
     FC_WRITE_SINGLE_REGISTER: "FC06 Write1",
     FC_WRITE_MULTIPLE_REGISTERS: "FC10 WriteN",
+    FC_READ_WRITE_MULTIPLE_REGISTERS: "FC23 ReadWrite",
 }
 
 BlockKey = Tuple[int, int, int, int]  # (slave_id, function_code, start_addr, quantity)

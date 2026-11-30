@@ -31,6 +31,17 @@ class MeterConfig:
 
 
 @dataclass(frozen=True)
+class BackupInterfaceConfig:
+    """Configuration for a SolarEdge Backup Interface (BI-NUSGN-01) over FC 23."""
+
+    bi_id: str  # e.g. "primary"
+    slave_id: int  # Modbus slave address (default 96 / 0x60)
+    name: str  # Display name in Home Assistant
+    serial_number: str = ""
+    location: str = ""
+
+
+@dataclass(frozen=True)
 class Config:
     """Runtime configuration for the sniffer daemon."""
 
@@ -48,6 +59,8 @@ class Config:
     meters: Dict[int, MeterConfig] = field(default_factory=dict)  # keyed by Modbus slave_id
     meter_publish_interval_sec: Optional[float] = None  # None = use publish_interval_sec
     exclude_meter_metrics: Tuple[str, ...] = ()  # empty = publish all meter metrics
+    backup_interfaces: Dict[int, BackupInterfaceConfig] = field(default_factory=dict)
+    exclude_bi_metrics: Tuple[str, ...] = ()  # empty = publish all BI metrics
 
 
 DEFAULT_BATTERIES: List[Dict[str, Any]] = [
@@ -212,6 +225,10 @@ def load_config(config_path: Optional[Path] = None) -> Config:
     mqtt_cfg = data.get("mqtt") or {}
     raw_batteries = data.get("batteries", DEFAULT_BATTERIES)
     raw_meters = data.get("meters") or []
+    raw_bis = data.get("backup_interfaces")
+    if raw_bis is None and isinstance(data.get("backup_interface"), dict):
+        raw_bis = [data["backup_interface"]]
+    raw_bis = raw_bis or []
 
     batteries: Dict[int, BatteryConfig] = {}
     for entry in raw_batteries:
@@ -237,6 +254,19 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             name=str(entry.get("name") or f"WattNode Meter ({slave_id})").strip(),
             location=str(entry.get("location") or "").strip(),
             invert_direction=bool(entry.get("invert_direction", False)),
+        )
+
+    backup_interfaces: Dict[int, BackupInterfaceConfig] = {}
+    for entry in raw_bis:
+        slave_id = int(entry.get("slave_id", 96))
+        if slave_id <= 0:
+            continue
+        backup_interfaces[slave_id] = BackupInterfaceConfig(
+            bi_id=str(entry.get("bi_id") or "primary").strip(),
+            slave_id=slave_id,
+            name=str(entry.get("name") or "SolarEdge Backup Interface").strip(),
+            serial_number=str(entry.get("serial_number") or "").strip(),
+            location=str(entry.get("location") or "").strip(),
         )
 
     mqtt_password = os.environ.get("MQTT_PASSWORD")
@@ -271,6 +301,19 @@ def load_config(config_path: Optional[Path] = None) -> Config:
                 m.strip() for m in raw_exclude_meter.split(",") if m.strip()
             )
 
+    exclude_bi_metrics: Tuple[str, ...] = ()
+    env_exclude_bi = os.environ.get("EXCLUDE_BI_METRICS")
+    if env_exclude_bi is not None:
+        exclude_bi_metrics = tuple(m.strip() for m in env_exclude_bi.split(",") if m.strip())
+    elif "exclude_bi_metrics" in data and data["exclude_bi_metrics"] is not None:
+        raw_exclude_bi = data["exclude_bi_metrics"]
+        if isinstance(raw_exclude_bi, (list, tuple)):
+            exclude_bi_metrics = tuple(str(m).strip() for m in raw_exclude_bi if str(m).strip())
+        elif isinstance(raw_exclude_bi, str):
+            exclude_bi_metrics = tuple(
+                m.strip() for m in raw_exclude_bi.split(",") if m.strip()
+            )
+
     publish_interval_sec = _env_float(
         "PUBLISH_INTERVAL_SEC", float(data.get("publish_interval_sec", 10.0))
     )
@@ -299,4 +342,6 @@ def load_config(config_path: Optional[Path] = None) -> Config:
         meters=meters,
         meter_publish_interval_sec=meter_publish_interval_sec,
         exclude_meter_metrics=exclude_meter_metrics,
+        backup_interfaces=backup_interfaces,
+        exclude_bi_metrics=exclude_bi_metrics,
     )
