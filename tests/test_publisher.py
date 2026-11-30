@@ -10,9 +10,17 @@ from pathlib import Path
 from se_modbus.config import BatteryConfig, _parse_simple_yaml, load_config
 from se_modbus.decoder import BatteryState
 from se_modbus.mqtt_publisher import (
+    ALL_BI_METRIC_KEYS,
+    ALL_KNOWN_METRIC_KEYS,
+    ALL_METER_METRIC_KEYS,
+    ALL_METRIC_KEYS,
     SENSOR_DEFINITIONS,
+    build_bi_discovery_messages,
     build_discovery_messages,
+    build_meter_discovery_messages,
+    build_removed_bi_discovery_topics,
     build_removed_discovery_topics,
+    build_removed_meter_discovery_topics,
     should_publish,
 )
 
@@ -224,6 +232,165 @@ class TestMqttDiscoveryAndThrottling(unittest.TestCase):
                     os.environ.pop("EXCLUDE_METRICS", None)
                 else:
                     os.environ["EXCLUDE_METRICS"] = saved
+
+    def test_metric_key_sets_are_disjoint(self) -> None:
+        self.assertTrue(ALL_METRIC_KEYS.isdisjoint(ALL_METER_METRIC_KEYS))
+        self.assertTrue(ALL_METRIC_KEYS.isdisjoint(ALL_BI_METRIC_KEYS))
+        self.assertTrue(ALL_METER_METRIC_KEYS.isdisjoint(ALL_BI_METRIC_KEYS))
+        self.assertEqual(
+            ALL_KNOWN_METRIC_KEYS,
+            ALL_METRIC_KEYS | ALL_METER_METRIC_KEYS | ALL_BI_METRIC_KEYS,
+        )
+
+    def test_exclude_any_metric_globally_and_per_device(self) -> None:
+        yaml_text = """
+waveshare:
+  host: 192.168.1.50
+  port: 4196
+exclude_metrics:
+  - rated_nominal_capacity
+  - reactive_power
+  - status_flags
+batteries:
+  - pack_id: primary
+    slave_id: 15
+    name: Primary Battery
+    exclude_metrics:
+      - dc_bus_voltage
+  - pack_id: secondary
+    slave_id: 14
+    name: Secondary Battery
+meters:
+  - meter_id: production
+    slave_id: 1
+    name: Production Meter
+    exclude_metrics:
+      - energy_imported
+  - meter_id: grid
+    slave_id: 2
+    name: Grid Meter
+    invert_direction: true
+backup_interface:
+  bi_id: primary
+  slave_id: 96
+  name: Backup Interface
+  exclude_metrics:
+    - temperature
+"""
+        parsed = _parse_simple_yaml(yaml_text)
+        self.assertEqual(
+            parsed["exclude_metrics"],
+            ["rated_nominal_capacity", "reactive_power", "status_flags"],
+        )
+        self.assertEqual(parsed["batteries"][0]["exclude_metrics"], ["dc_bus_voltage"])
+        self.assertEqual(parsed["meters"][0]["exclude_metrics"], ["energy_imported"])
+        self.assertEqual(parsed["backup_interface"]["exclude_metrics"], ["temperature"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "config.yaml"
+            cfg_path.write_text(yaml_text, encoding="utf-8")
+            saved = os.environ.pop("EXCLUDE_METRICS", None)
+            try:
+                cfg = load_config(config_path=cfg_path)
+            finally:
+                if saved is not None:
+                    os.environ["EXCLUDE_METRICS"] = saved
+
+        # Batteries: global + per-battery
+        bat_primary = cfg.batteries[15]
+        bat_secondary = cfg.batteries[14]
+        self.assertIn("rated_nominal_capacity", cfg.excluded_metrics_for(bat_primary))
+        self.assertIn("dc_bus_voltage", cfg.excluded_metrics_for(bat_primary))
+        self.assertIn("rated_nominal_capacity", cfg.excluded_metrics_for(bat_secondary))
+        self.assertNotIn("dc_bus_voltage", cfg.excluded_metrics_for(bat_secondary))
+
+        primary_topics = dict(
+            build_discovery_messages(
+                bat_primary,
+                base_topic="solaredge_rs485",
+                exclude_metrics=cfg.excluded_metrics_for(bat_primary),
+            )
+        )
+        self.assertNotIn(
+            "homeassistant/sensor/lg_resu10h_primary/rated_nominal_capacity/config",
+            primary_topics,
+        )
+        self.assertNotIn(
+            "homeassistant/sensor/lg_resu10h_primary/dc_bus_voltage/config",
+            primary_topics,
+        )
+        secondary_topics = dict(
+            build_discovery_messages(
+                bat_secondary,
+                base_topic="solaredge_rs485",
+                exclude_metrics=cfg.excluded_metrics_for(bat_secondary),
+            )
+        )
+        self.assertIn(
+            "homeassistant/sensor/lg_resu10h_secondary/dc_bus_voltage/config",
+            secondary_topics,
+        )
+
+        # Meters: global + per-meter
+        prod_meter = cfg.meters[1]
+        grid_meter = cfg.meters[2]
+        prod_excl = cfg.excluded_metrics_for(prod_meter)
+        grid_excl = cfg.excluded_metrics_for(grid_meter)
+        self.assertTrue({"reactive_power", "energy_imported"} <= prod_excl)
+        self.assertIn("reactive_power", grid_excl)
+        self.assertNotIn("energy_imported", grid_excl)
+
+        prod_topics = dict(
+            build_meter_discovery_messages(
+                prod_meter, base_topic="solaredge_rs485", exclude_metrics=prod_excl
+            )
+        )
+        self.assertNotIn(
+            "homeassistant/sensor/wattnode_production/reactive_power/config", prod_topics
+        )
+        self.assertNotIn(
+            "homeassistant/sensor/wattnode_production/energy_imported/config", prod_topics
+        )
+        prod_removed = set(
+            build_removed_meter_discovery_topics(prod_meter, exclude_metrics=prod_excl)
+        )
+        self.assertIn(
+            "homeassistant/sensor/wattnode_production/reactive_power/config", prod_removed
+        )
+        self.assertIn(
+            "homeassistant/sensor/wattnode_production/energy_imported/config", prod_removed
+        )
+
+        grid_topics = dict(
+            build_meter_discovery_messages(
+                grid_meter, base_topic="solaredge_rs485", exclude_metrics=grid_excl
+            )
+        )
+        self.assertIn(
+            "homeassistant/sensor/wattnode_grid/energy_imported/config", grid_topics
+        )
+
+        # Backup Interface: global + per-BI
+        bi = cfg.backup_interfaces[96]
+        bi_excl = cfg.excluded_metrics_for(bi)
+        self.assertTrue({"status_flags", "temperature"} <= bi_excl)
+        bi_topics = dict(
+            build_bi_discovery_messages(bi, base_topic="solaredge_rs485", exclude_metrics=bi_excl)
+        )
+        self.assertNotIn(
+            "homeassistant/sensor/solaredge_bi_primary/status_flags/config", bi_topics
+        )
+        self.assertNotIn(
+            "homeassistant/sensor/solaredge_bi_primary/temperature/config", bi_topics
+        )
+        bi_removed = set(build_removed_bi_discovery_topics(bi, exclude_metrics=bi_excl))
+        self.assertEqual(
+            bi_removed,
+            {
+                "homeassistant/sensor/solaredge_bi_primary/status_flags/config",
+                "homeassistant/sensor/solaredge_bi_primary/temperature/config",
+            },
+        )
 
 
 if __name__ == "__main__":

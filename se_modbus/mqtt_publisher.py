@@ -462,6 +462,9 @@ BI_SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
 ]
 
 ALL_BI_METRIC_KEYS: FrozenSet[str] = frozenset(key for key, _, _ in BI_SENSOR_DEFINITIONS)
+ALL_KNOWN_METRIC_KEYS: FrozenSet[str] = (
+    ALL_METRIC_KEYS | ALL_METER_METRIC_KEYS | ALL_BI_METRIC_KEYS
+)
 
 
 def _ha_component(key: str) -> str:
@@ -782,7 +785,9 @@ class MqttPublisher:
         if not should_publish(state, urgent, self._config.publish_interval_sec, ts):
             return False
 
-        payload_dict = state.to_payload(exclude_metrics=self._config.exclude_metrics)
+        payload_dict = state.to_payload(
+            exclude_metrics=self._config.excluded_metrics_for(battery)
+        )
         if not payload_dict:
             return False
 
@@ -822,7 +827,9 @@ class MqttPublisher:
         if not should_publish_meter(state, interval, ts):
             return False
 
-        payload_dict = state.to_payload(exclude_metrics=self._config.exclude_meter_metrics)
+        payload_dict = state.to_payload(
+            exclude_metrics=self._config.excluded_metrics_for(meter)
+        )
         if not payload_dict:
             return False
 
@@ -853,7 +860,7 @@ class MqttPublisher:
         if not should_publish_bi(state, urgent, self._config.publish_interval_sec, ts):
             return False
 
-        payload_dict = state.to_payload(exclude_metrics=self._config.exclude_bi_metrics)
+        payload_dict = state.to_payload(exclude_metrics=self._config.excluded_metrics_for(bi))
         if not payload_dict:
             return False
 
@@ -879,37 +886,28 @@ class MqttPublisher:
 
     def _publish_discovery(self) -> None:
         if self._config.exclude_metrics:
-            unknown = sorted(set(self._config.exclude_metrics) - ALL_METRIC_KEYS)
+            unknown = sorted(set(self._config.exclude_metrics) - ALL_KNOWN_METRIC_KEYS)
             if unknown:
                 logger.warning(
                     "Unknown metric(s) in exclude_metrics ignored: %s", ", ".join(unknown)
-                )
-        if self._config.exclude_meter_metrics:
-            unknown_meter = sorted(
-                set(self._config.exclude_meter_metrics) - ALL_METER_METRIC_KEYS
-            )
-            if unknown_meter:
-                logger.warning(
-                    "Unknown metric(s) in exclude_meter_metrics ignored: %s",
-                    ", ".join(unknown_meter),
-                )
-        if self._config.exclude_bi_metrics:
-            unknown_bi = sorted(
-                set(self._config.exclude_bi_metrics) - ALL_BI_METRIC_KEYS
-            )
-            if unknown_bi:
-                logger.warning(
-                    "Unknown metric(s) in exclude_bi_metrics ignored: %s",
-                    ", ".join(unknown_bi),
                 )
 
         count = 0
         removed = 0
         for battery in self._config.batteries.values():
+            if battery.exclude_metrics:
+                unknown_dev = sorted(set(battery.exclude_metrics) - ALL_METRIC_KEYS)
+                if unknown_dev:
+                    logger.warning(
+                        "Unknown metric(s) in battery '%s' exclude_metrics ignored: %s",
+                        battery.pack_id,
+                        ", ".join(unknown_dev),
+                    )
+            bat_excluded = self._config.excluded_metrics_for(battery)
             for topic, payload_dict in build_discovery_messages(
                 battery,
                 self._config.mqtt_base_topic,
-                exclude_metrics=self._config.exclude_metrics,
+                exclude_metrics=bat_excluded,
             ):
                 self._client.publish(
                     topic,
@@ -920,7 +918,7 @@ class MqttPublisher:
                 count += 1
             for topic in build_removed_discovery_topics(
                 battery,
-                exclude_metrics=self._config.exclude_metrics,
+                exclude_metrics=bat_excluded,
             ):
                 self._client.publish(
                     topic,
@@ -930,10 +928,19 @@ class MqttPublisher:
                 )
                 removed += 1
         for meter in self._config.meters.values():
+            if meter.exclude_metrics:
+                unknown_dev = sorted(set(meter.exclude_metrics) - ALL_METER_METRIC_KEYS)
+                if unknown_dev:
+                    logger.warning(
+                        "Unknown metric(s) in meter '%s' exclude_metrics ignored: %s",
+                        meter.meter_id,
+                        ", ".join(unknown_dev),
+                    )
+            meter_excluded = self._config.excluded_metrics_for(meter)
             for topic, payload_dict in build_meter_discovery_messages(
                 meter,
                 self._config.mqtt_base_topic,
-                exclude_metrics=self._config.exclude_meter_metrics,
+                exclude_metrics=meter_excluded,
             ):
                 self._client.publish(
                     topic,
@@ -944,7 +951,7 @@ class MqttPublisher:
                 count += 1
             for topic in build_removed_meter_discovery_topics(
                 meter,
-                exclude_metrics=self._config.exclude_meter_metrics,
+                exclude_metrics=meter_excluded,
             ):
                 self._client.publish(
                     topic,
@@ -954,10 +961,19 @@ class MqttPublisher:
                 )
                 removed += 1
         for bi in self._config.backup_interfaces.values():
+            if bi.exclude_metrics:
+                unknown_dev = sorted(set(bi.exclude_metrics) - ALL_BI_METRIC_KEYS)
+                if unknown_dev:
+                    logger.warning(
+                        "Unknown metric(s) in backup_interface '%s' exclude_metrics ignored: %s",
+                        bi.bi_id,
+                        ", ".join(unknown_dev),
+                    )
+            bi_excluded = self._config.excluded_metrics_for(bi)
             for topic, payload_dict in build_bi_discovery_messages(
                 bi,
                 self._config.mqtt_base_topic,
-                exclude_metrics=self._config.exclude_bi_metrics,
+                exclude_metrics=bi_excluded,
             ):
                 self._client.publish(
                     topic,
@@ -968,7 +984,7 @@ class MqttPublisher:
                 count += 1
             for topic in build_removed_bi_discovery_topics(
                 bi,
-                exclude_metrics=self._config.exclude_bi_metrics,
+                exclude_metrics=bi_excluded,
             ):
                 self._client.publish(
                     topic,

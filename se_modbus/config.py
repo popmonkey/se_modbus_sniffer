@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class BatteryConfig:
     name: str  # Display name in Home Assistant
     serial_number: str = ""
     location: str = ""
+    exclude_metrics: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class MeterConfig:
     name: str  # Display name in Home Assistant
     location: str = ""
     invert_direction: bool = False  # True for Grid E+I meter (matches SolarEdge sign convention)
+    exclude_metrics: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class BackupInterfaceConfig:
     name: str  # Display name in Home Assistant
     serial_number: str = ""
     location: str = ""
+    exclude_metrics: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -55,12 +58,19 @@ class Config:
     publish_interval_sec: float
     tcp_timeout_sec: float
     batteries: Dict[int, BatteryConfig]  # keyed by Modbus slave_id
-    exclude_metrics: Tuple[str, ...] = ()  # empty = publish all battery metrics
+    exclude_metrics: Tuple[str, ...] = ()  # empty = publish all metrics (any device type)
     meters: Dict[int, MeterConfig] = field(default_factory=dict)  # keyed by Modbus slave_id
     meter_publish_interval_sec: Optional[float] = None  # None = use publish_interval_sec
-    exclude_meter_metrics: Tuple[str, ...] = ()  # empty = publish all meter metrics
     backup_interfaces: Dict[int, BackupInterfaceConfig] = field(default_factory=dict)
-    exclude_bi_metrics: Tuple[str, ...] = ()  # empty = publish all BI metrics
+
+    def excluded_metrics_for(
+        self,
+        device: Optional[Union[BatteryConfig, MeterConfig, BackupInterfaceConfig]] = None,
+    ) -> FrozenSet[str]:
+        """Effective excluded metrics for a device (global + per-device)."""
+        if device is None or not device.exclude_metrics:
+            return frozenset(self.exclude_metrics)
+        return frozenset(self.exclude_metrics) | frozenset(device.exclude_metrics)
 
 
 DEFAULT_BATTERIES: List[Dict[str, Any]] = [
@@ -110,6 +120,9 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
     root: Dict[str, Any] = {}
     current_key: Optional[str] = None
     current_item: Optional[Dict[str, Any]] = None
+    nested_list_owner: Optional[Dict[str, Any]] = None
+    nested_list_key: Optional[str] = None
+    nested_list_indent: int = 0
 
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
@@ -119,6 +132,8 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
 
         if indent == 0:
             current_item = None
+            nested_list_owner = None
+            nested_list_key = None
             key, _, rest = stripped.partition(":")
             key = key.strip()
             rest = rest.strip()
@@ -133,6 +148,16 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
             continue
 
         if stripped.startswith("- "):
+            if (
+                nested_list_owner is not None
+                and nested_list_key is not None
+                and indent >= nested_list_indent
+            ):
+                nested_list_owner[nested_list_key].append(_parse_scalar(stripped[2:].strip()))
+                continue
+
+            nested_list_owner = None
+            nested_list_key = None
             if current_key not in root:
                 root[current_key] = []
             entry_text = stripped[2:].strip()
@@ -146,15 +171,25 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
                 root[current_key].append(_parse_scalar(entry_text))
                 current_item = None
         elif ":" in stripped:
+            nested_list_owner = None
+            nested_list_key = None
             k, _, v = stripped.partition(":")
             k = k.strip()
-            val = _parse_scalar(v)
+            v_stripped = v.strip()
             if current_item is not None and isinstance(root.get(current_key), list):
-                current_item[k] = val
+                target = current_item
             else:
                 if current_key not in root or not isinstance(root[current_key], dict):
                     root[current_key] = {}
-                root[current_key][k] = val
+                target = root[current_key]
+
+            if not v_stripped or v_stripped.startswith("#"):
+                target[k] = []
+                nested_list_owner = target
+                nested_list_key = k
+                nested_list_indent = indent
+            else:
+                target[k] = _parse_scalar(v)
 
     return root
 
@@ -168,6 +203,17 @@ def _load_yaml_file(path: Path) -> Dict[str, Any]:
         return loaded if isinstance(loaded, dict) else {}
     except ImportError:
         return _parse_simple_yaml(text)
+
+
+def _parse_metric_list(raw: Any) -> Tuple[str, ...]:
+    """Parse a YAML list/tuple or comma-separated string of metric keys."""
+    if raw is None:
+        return ()
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(m).strip() for m in raw if str(m).strip())
+    if isinstance(raw, str):
+        return tuple(m.strip() for m in raw.split(",") if m.strip())
+    return ()
 
 
 def _env_str(name: str, default: str) -> str:
@@ -241,6 +287,7 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             name=str(entry.get("name") or f"LG Chem RESU10H ({slave_id})").strip(),
             serial_number=str(entry.get("serial_number") or "").strip(),
             location=str(entry.get("location") or "").strip(),
+            exclude_metrics=_parse_metric_list(entry.get("exclude_metrics")),
         )
 
     meters: Dict[int, MeterConfig] = {}
@@ -254,6 +301,7 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             name=str(entry.get("name") or f"WattNode Meter ({slave_id})").strip(),
             location=str(entry.get("location") or "").strip(),
             invert_direction=bool(entry.get("invert_direction", False)),
+            exclude_metrics=_parse_metric_list(entry.get("exclude_metrics")),
         )
 
     backup_interfaces: Dict[int, BackupInterfaceConfig] = {}
@@ -267,52 +315,18 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             name=str(entry.get("name") or "SolarEdge Backup Interface").strip(),
             serial_number=str(entry.get("serial_number") or "").strip(),
             location=str(entry.get("location") or "").strip(),
+            exclude_metrics=_parse_metric_list(entry.get("exclude_metrics")),
         )
 
     mqtt_password = os.environ.get("MQTT_PASSWORD")
     if mqtt_password is None:
         mqtt_password = str(mqtt_cfg.get("password") or "")
 
-    exclude_metrics: Tuple[str, ...] = ()
     env_exclude = os.environ.get("EXCLUDE_METRICS")
     if env_exclude is not None:
-        exclude_metrics = tuple(m.strip() for m in env_exclude.split(",") if m.strip())
-    elif "exclude_metrics" in data and data["exclude_metrics"] is not None:
-        raw_exclude = data["exclude_metrics"]
-        if isinstance(raw_exclude, (list, tuple)):
-            exclude_metrics = tuple(str(m).strip() for m in raw_exclude if str(m).strip())
-        elif isinstance(raw_exclude, str):
-            exclude_metrics = tuple(m.strip() for m in raw_exclude.split(",") if m.strip())
-
-    exclude_meter_metrics: Tuple[str, ...] = ()
-    env_exclude_meter = os.environ.get("EXCLUDE_METER_METRICS")
-    if env_exclude_meter is not None:
-        exclude_meter_metrics = tuple(
-            m.strip() for m in env_exclude_meter.split(",") if m.strip()
-        )
-    elif "exclude_meter_metrics" in data and data["exclude_meter_metrics"] is not None:
-        raw_exclude_meter = data["exclude_meter_metrics"]
-        if isinstance(raw_exclude_meter, (list, tuple)):
-            exclude_meter_metrics = tuple(
-                str(m).strip() for m in raw_exclude_meter if str(m).strip()
-            )
-        elif isinstance(raw_exclude_meter, str):
-            exclude_meter_metrics = tuple(
-                m.strip() for m in raw_exclude_meter.split(",") if m.strip()
-            )
-
-    exclude_bi_metrics: Tuple[str, ...] = ()
-    env_exclude_bi = os.environ.get("EXCLUDE_BI_METRICS")
-    if env_exclude_bi is not None:
-        exclude_bi_metrics = tuple(m.strip() for m in env_exclude_bi.split(",") if m.strip())
-    elif "exclude_bi_metrics" in data and data["exclude_bi_metrics"] is not None:
-        raw_exclude_bi = data["exclude_bi_metrics"]
-        if isinstance(raw_exclude_bi, (list, tuple)):
-            exclude_bi_metrics = tuple(str(m).strip() for m in raw_exclude_bi if str(m).strip())
-        elif isinstance(raw_exclude_bi, str):
-            exclude_bi_metrics = tuple(
-                m.strip() for m in raw_exclude_bi.split(",") if m.strip()
-            )
+        exclude_metrics = _parse_metric_list(env_exclude)
+    else:
+        exclude_metrics = _parse_metric_list(data.get("exclude_metrics"))
 
     publish_interval_sec = _env_float(
         "PUBLISH_INTERVAL_SEC", float(data.get("publish_interval_sec", 10.0))
@@ -341,7 +355,5 @@ def load_config(config_path: Optional[Path] = None) -> Config:
         exclude_metrics=exclude_metrics,
         meters=meters,
         meter_publish_interval_sec=meter_publish_interval_sec,
-        exclude_meter_metrics=exclude_meter_metrics,
         backup_interfaces=backup_interfaces,
-        exclude_bi_metrics=exclude_bi_metrics,
     )

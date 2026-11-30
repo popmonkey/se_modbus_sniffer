@@ -186,7 +186,7 @@ waveshare:
   port: 4196
 publish_interval_sec: 10
 meter_publish_interval_sec: 2
-exclude_meter_metrics:
+exclude_metrics:
   - reactive_power
 meters:
   - meter_id: production
@@ -203,7 +203,7 @@ meters:
             cfg_path.write_text(yaml_text, encoding="utf-8")
             cfg = load_config(cfg_path)
             self.assertEqual(cfg.meter_publish_interval_sec, 2.0)
-            self.assertEqual(cfg.exclude_meter_metrics, ("reactive_power",))
+            self.assertEqual(cfg.exclude_metrics, ("reactive_power",))
             self.assertEqual(set(cfg.meters.keys()), {1, 2})
             self.assertFalse(cfg.meters[1].invert_direction)
             self.assertTrue(cfg.meters[2].invert_direction)

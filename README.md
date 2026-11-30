@@ -1,6 +1,6 @@
 # SolarEdge RS485-1 Passive Modbus Sniffer
 
-Lightweight Python 3 daemon for Raspberry Pi (3B+ / Debian / Raspberry Pi OS) that **passively** sniffs a SolarEdge `RS485-1` Modbus RTU bus over a Waveshare RS485-to-Ethernet raw TCP stream and publishes dual LG Chem `RESU10H` battery telemetry to Home Assistant via MQTT Discovery.
+Lightweight Python 3 daemon that **passively** sniffs a SolarEdge `RS485-1` Modbus RTU bus over a Waveshare RS485-to-Ethernet raw TCP stream and publishes dual LG Chem `RESU10H` battery telemetry to Home Assistant via MQTT Discovery.
 
 ## Safety Guarantee
 
@@ -18,11 +18,11 @@ Lightweight Python 3 daemon for Raspberry Pi (3B+ / Debian / Raspberry Pi OS) th
 3. **SolarEdge Backup Interface (`BI-NUSGN-01`)** (optional `backup_interface:` in `config.yaml`, Slave `96` / `0x60`, Modbus `FC 23` tunneling SolarEdge `0x12345679` frames):
    - **Status Response `0x2680`:** `status_code`, `status_flags` (hex), `grid_voltage_ll`, `load_voltage_ll`, `load_voltage_l1`, `load_voltage_l2`, `grid_frequency`, `error_code`, and `temperature` (immediate publish on `status_flags` or `error_code` change).
 
-By default all 19 metrics per battery and all 17 metrics per configured meter are published. To filter out unwanted metrics in Home Assistant (and automatically clear excluded entities via empty retained discovery messages), list them under `exclude_metrics:` / `exclude_meter_metrics:` in `config.yaml` (or `EXCLUDE_METRICS` / `EXCLUDE_METER_METRICS` env vars).
+By default all 19 metrics per battery, all 17 metrics per configured meter, and all 9 metrics per Backup Interface are published. To filter out any unwanted metric in Home Assistant (and automatically clear excluded entities via empty retained discovery messages), list them under top-level `exclude_metrics:` in `config.yaml` (or the `EXCLUDE_METRICS` env var), or under an individual battery/meter/backup_interface entry for per-device exclusions.
 
 Telemetry is throttled to `PUBLISH_INTERVAL_SEC` (default `10s`, with optional `meter_publish_interval_sec` / `METER_PUBLISH_INTERVAL_SEC` override for faster meter updates), with **immediate** publishes whenever a battery's `state` or `fault_active` changes. MQTT Last Will and Testament (`{MQTT_BASE_TOPIC}/status`) tracks `online`/`offline` availability across all Home Assistant entities.
 
-## Installation (Raspberry Pi OS / Debian)
+## Installation
 
 ```bash
 sudo mkdir -p /opt/se_modbus_sniffer

@@ -237,7 +237,7 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                                     state, urgent, config.publish_interval_sec, now
                                 ):
                                     payload = state.to_payload(
-                                        exclude_metrics=config.exclude_metrics
+                                        exclude_metrics=config.excluded_metrics_for(bat)
                                     )
                                     if payload:
                                         state.last_published_ts = now
@@ -267,7 +267,7 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                             if dry_run:
                                 if should_publish_meter(mstate, meter_interval, now):
                                     payload = mstate.to_payload(
-                                        exclude_metrics=config.exclude_meter_metrics
+                                        exclude_metrics=config.excluded_metrics_for(meter)
                                     )
                                     if payload:
                                         mstate.last_published_ts = now
@@ -299,7 +299,7 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                                     bstate, urgent, config.publish_interval_sec, now
                                 ):
                                     payload = bstate.to_payload(
-                                        exclude_metrics=config.exclude_bi_metrics
+                                        exclude_metrics=config.excluded_metrics_for(bi)
                                     )
                                     if payload:
                                         bstate.last_published_ts = now

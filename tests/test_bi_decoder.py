@@ -146,7 +146,7 @@ class TestBackupInterfaceDecoder(unittest.TestCase):
 waveshare:
   host: 192.168.13.50
   port: 4196
-exclude_bi_metrics:
+exclude_metrics:
   - status_flags
 backup_interface:
   bi_id: primary
@@ -160,7 +160,7 @@ backup_interface:
             cfg = load_config(cfg_path)
             self.assertEqual(set(cfg.backup_interfaces.keys()), {96})
             self.assertEqual(cfg.backup_interfaces[96].serial_number, "63020620-8B")
-            self.assertEqual(cfg.exclude_bi_metrics, ("status_flags",))
+            self.assertEqual(cfg.exclude_metrics, ("status_flags",))
 
 
 if __name__ == "__main__":
