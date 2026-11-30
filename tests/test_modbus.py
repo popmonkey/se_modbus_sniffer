@@ -8,6 +8,8 @@ import unittest
 from se_modbus.modbus import (
     FC_READ_HOLDING_REGISTERS,
     FC_READ_INPUT_REGISTERS,
+    FC_WRITE_MULTIPLE_REGISTERS,
+    FC_WRITE_SINGLE_REGISTER,
     ModbusRTUParser,
     ReadOnlyTcpStream,
     append_crc16,
@@ -136,6 +138,48 @@ class TestModbusRTUParser(unittest.TestCase):
         self.assertEqual(len(txs), 1)
         self.assertEqual(txs[0].slave_id, 14)
         self.assertEqual(parser.bytes_discarded, 0)
+
+    def test_discover_all_slaves_and_write_fcs(self) -> None:
+        parser = ModbusRTUParser(
+            target_slaves=None,
+            target_function_codes=None,
+            capture_discarded_limit=16,
+        )
+
+        # Leading noise
+        noise = b"\xde\xad\xbe"
+        # Slave 2 FC 03 Read Holding
+        s2_req = make_read_req(2, FC_READ_HOLDING_REGISTERS, 40069, 2)
+        s2_resp = make_read_resp(2, FC_READ_HOLDING_REGISTERS, [0x5375, 0x6E53])
+        # Slave 15 FC 06 Write Single Register (request)
+        s15_w1 = append_crc16(struct.pack(">BBHH", 15, FC_WRITE_SINGLE_REGISTER, 100, 0x0123))
+        # Slave 15 FC 10 Write Multiple Registers (request + 8-byte response)
+        s15_wN_req = append_crc16(
+            struct.pack(">BBHHBHH", 15, FC_WRITE_MULTIPLE_REGISTERS, 300, 2, 4, 0x1111, 0x2222)
+        )
+        s15_wN_resp = append_crc16(
+            struct.pack(">BBHH", 15, FC_WRITE_MULTIPLE_REGISTERS, 300, 2)
+        )
+
+        txs = parser.feed(noise + s2_req + s2_resp + s15_w1 + s15_wN_req + s15_wN_resp, now=500.0)
+        self.assertEqual(len(txs), 3)
+
+        self.assertEqual(txs[0].slave_id, 2)
+        self.assertEqual(txs[0].function_code, FC_READ_HOLDING_REGISTERS)
+        self.assertEqual(txs[0].registers, (0x5375, 0x6E53))
+
+        self.assertEqual(txs[1].slave_id, 15)
+        self.assertEqual(txs[1].function_code, FC_WRITE_SINGLE_REGISTER)
+        self.assertEqual(txs[1].start_addr, 100)
+        self.assertEqual(txs[1].registers, (0x0123,))
+
+        self.assertEqual(txs[2].slave_id, 15)
+        self.assertEqual(txs[2].function_code, FC_WRITE_MULTIPLE_REGISTERS)
+        self.assertEqual(txs[2].start_addr, 300)
+        self.assertEqual(txs[2].registers, (0x1111, 0x2222))
+
+        self.assertEqual(parser.bytes_discarded, 3)
+        self.assertEqual(bytes(parser.discarded_sample), noise)
 
     def test_read_only_tcp_stream_exposes_no_write_methods(self) -> None:
         stream = ReadOnlyTcpStream("127.0.0.1", 4196)

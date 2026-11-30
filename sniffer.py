@@ -21,6 +21,7 @@ from typing import Dict, Optional
 
 from se_modbus.config import Config, load_config
 from se_modbus.decoder import BatteryState
+from se_modbus.discover import BusDiscoveryTracker
 from se_modbus.modbus import ModbusRTUParser, ReadOnlyTcpStream
 from se_modbus.mqtt_publisher import MqttPublisher, should_publish
 
@@ -35,6 +36,26 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Decode and print battery telemetry to stdout without connecting to MQTT.",
+    )
+    parser.add_argument(
+        "--discover",
+        action="store_true",
+        help=(
+            "Passively sniff all Modbus RTU slaves and function codes on the bus "
+            "(strictly read-only, no MQTT) and print a traffic summary."
+        ),
+    )
+    parser.add_argument(
+        "--discover-seconds",
+        type=float,
+        default=30.0,
+        help="Capture duration in seconds for --discover mode (default: 30).",
+    )
+    parser.add_argument(
+        "--discover-json",
+        type=Path,
+        default=None,
+        help="Optional path to write full --discover results (including all registers) as JSON.",
     )
     parser.add_argument(
         "--log-level",
@@ -189,6 +210,96 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
     return 0
 
 
+def run_discover(
+    config: Config,
+    duration_sec: float = 30.0,
+    json_path: Optional[Path] = None,
+) -> int:
+    """Passively survey all Modbus RTU traffic on the RS485 bus for `duration_sec`."""
+    stop_event = threading.Event()
+    socket_timeout = min(max(config.tcp_timeout_sec, 1.0), 2.0)
+    stream = ReadOnlyTcpStream(
+        host=config.waveshare_host,
+        port=config.waveshare_port,
+        timeout_sec=socket_timeout,
+    )
+
+    def _handle_signal(signum: int, _frame: object) -> None:
+        sig_name = signal.Signals(signum).name
+        logger.info("Received %s, finishing discovery early...", sig_name)
+        stop_event.set()
+        stream.close()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    parser = ModbusRTUParser(
+        target_slaves=None,
+        target_function_codes=None,
+        capture_discarded_limit=256,
+    )
+    tracker = BusDiscoveryTracker()
+    known_slaves = {
+        slave_id: f"configured battery: {bat.pack_id} / {bat.name}"
+        for slave_id, bat in config.batteries.items()
+    }
+
+    logger.info(
+        "Starting read-only bus discovery on %s:%d for %.0fs (Ctrl-C to stop early)...",
+        config.waveshare_host,
+        config.waveshare_port,
+        duration_sec,
+    )
+
+    start_ts = time.monotonic()
+    deadline = start_ts + max(duration_sec, 1.0)
+    try:
+        stream.connect()
+        while not stop_event.is_set() and time.monotonic() < deadline:
+            try:
+                chunk = stream.recv(1024)
+            except socket.timeout:
+                continue
+            if not chunk:
+                logger.warning("Waveshare TCP stream closed by remote during discovery")
+                break
+            now = time.monotonic()
+            txs = parser.feed(chunk, now=now)
+            if txs:
+                tracker.record(txs)
+    except OSError as exc:
+        if not stop_event.is_set():
+            logger.error("Waveshare connection error during discovery: %s", exc)
+            return 1
+    finally:
+        stream.close()
+
+    elapsed = max(0.0, time.monotonic() - start_ts)
+    report = tracker.format_report(
+        duration_sec=elapsed,
+        frames_matched=parser.frames_matched,
+        frames_skipped=parser.frames_skipped,
+        bytes_discarded=parser.bytes_discarded,
+        discarded_sample=bytes(parser.discarded_sample),
+        known_slaves=known_slaves,
+    )
+    print(report, flush=True)
+
+    if json_path is not None:
+        payload = tracker.to_dict(
+            duration_sec=elapsed,
+            frames_matched=parser.frames_matched,
+            frames_skipped=parser.frames_skipped,
+            bytes_discarded=parser.bytes_discarded,
+            discarded_sample=bytes(parser.discarded_sample),
+            known_slaves=known_slaves,
+        )
+        json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        logger.info("Wrote full discovery JSON to %s", json_path)
+
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(
@@ -196,6 +307,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
     config = load_config(config_path=args.config)
+    if args.discover:
+        return run_discover(
+            config,
+            duration_sec=args.discover_seconds,
+            json_path=args.discover_json,
+        )
     return run_daemon(config, dry_run=args.dry_run)
 
 

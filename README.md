@@ -35,12 +35,18 @@ nano config.yaml   # Set waveshare.host, mqtt.*, and battery serials
 
 > **Note:** `config.yaml` is gitignored so your local IPs, MQTT credentials, and battery serial numbers stay out of version control. Any setting can also be overridden with environment variables (`WAVESHARE_HOST`, `WAVESHARE_PORT`, `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD`, `MQTT_BASE_TOPIC`, `PUBLISH_INTERVAL_SEC`).
 
-## Test with `--dry-run`
+## Test with `--dry-run` & `--discover`
 
-Verify decoding live from the Waveshare stream without connecting to MQTT:
+Verify battery decoding live from the Waveshare stream without connecting to MQTT:
 
 ```bash
 .venv/bin/python sniffer.py --dry-run --log-level DEBUG
+```
+
+Survey **all** Modbus RTU slaves, function codes, and register blocks crossing `RS485-1` (e.g., Meter 1, Meter 2, Backup Interface, and battery write commands) in strictly read-only mode:
+
+```bash
+.venv/bin/python sniffer.py --discover --discover-seconds 30 --discover-json bus_dump.json
 ```
 
 Run the unit test suite (no external dependencies required):

@@ -124,13 +124,19 @@ class ModbusRTUParser:
 
     def __init__(
         self,
-        target_slaves: Collection[int],
-        target_function_codes: Collection[int] = (FC_READ_INPUT_REGISTERS,),
+        target_slaves: Optional[Collection[int]],
+        target_function_codes: Optional[Collection[int]] = (FC_READ_INPUT_REGISTERS,),
         request_ttl_sec: float = PENDING_REQUEST_TTL_SEC,
+        capture_discarded_limit: int = 0,
     ) -> None:
-        self._target_slaves = frozenset(target_slaves)
-        self._target_fcs = frozenset(target_function_codes)
+        self._target_slaves: Optional[frozenset[int]] = (
+            None if target_slaves is None else frozenset(target_slaves)
+        )
+        self._target_fcs: Optional[frozenset[int]] = (
+            None if target_function_codes is None else frozenset(target_function_codes)
+        )
         self._request_ttl_sec = request_ttl_sec
+        self._capture_discarded_limit = max(0, capture_discarded_limit)
         self._buf = bytearray()
         self._pending: Optional[ModbusRequest] = None
 
@@ -138,6 +144,12 @@ class ModbusRTUParser:
         self.frames_matched = 0
         self.frames_skipped = 0
         self.bytes_discarded = 0
+        self.discarded_sample = bytearray()
+
+    def _is_target(self, slave_id: int, function_code: int) -> bool:
+        slave_ok = self._target_slaves is None or slave_id in self._target_slaves
+        fc_ok = self._target_fcs is None or function_code in self._target_fcs
+        return slave_ok and fc_ok
 
     def reset(self) -> None:
         """Clear buffered bytes and pending request state (e.g. after reconnect)."""
@@ -191,15 +203,18 @@ class ModbusRTUParser:
                 # Otherwise "no_match": fall through to general frame scanning
 
             # 2. Try to parse a frame starting at buf[0]
-            status = self._try_parse_general_frame(ts)
+            status = self._try_parse_general_frame(ts, transactions)
             if status == "matched":
                 continue
             if status == "need_more":
                 break
 
             # 3. No valid frame at buf[0]; drop 1 byte to resync
+            dropped_byte = self._buf[0]
             del self._buf[0]
             self.bytes_discarded += 1
+            if len(self.discarded_sample) < self._capture_discarded_limit:
+                self.discarded_sample.append(dropped_byte)
 
         return transactions
 
@@ -259,10 +274,7 @@ class ModbusRTUParser:
             return "no_match"
 
         # Valid slave response matching pending request!
-        if (
-            pending.slave_id in self._target_slaves
-            and pending.function_code in self._target_fcs
-        ):
+        if self._is_target(pending.slave_id, pending.function_code):
             regs = struct.unpack_from(f">{pending.quantity}H", buf, 3)
             transactions.append(
                 ModbusTransaction(
@@ -282,7 +294,11 @@ class ModbusRTUParser:
         self._pending = None
         return "matched"
 
-    def _try_parse_general_frame(self, ts: float) -> str:
+    def _try_parse_general_frame(
+        self,
+        ts: float,
+        transactions: List[ModbusTransaction],
+    ) -> str:
         """Attempt to parse a request or other bus frame starting at buf[0]."""
         buf = self._buf
         buf_len = len(buf)
@@ -326,14 +342,28 @@ class ModbusRTUParser:
 
             return "no_match"
 
-        # Write Single Register (0x06): always 8 bytes
+        # Write Single Register (0x06): always 8 bytes (request and echo response are identical)
         if fc == FC_WRITE_SINGLE_REGISTER:
             if buf_len < 8:
                 return "need_more"
             if verify_crc16(memoryview(buf)[:8]):
+                if self._is_target(slave, fc):
+                    reg_addr, reg_val = struct.unpack_from(">HH", buf, 2)
+                    transactions.append(
+                        ModbusTransaction(
+                            slave_id=slave,
+                            function_code=fc,
+                            start_addr=reg_addr,
+                            quantity=1,
+                            registers=(reg_val,),
+                            timestamp=ts,
+                        )
+                    )
+                    self.frames_matched += 1
+                else:
+                    self.frames_skipped += 1
                 del buf[:8]
                 self._pending = None
-                self.frames_skipped += 1
                 return "matched"
             return "no_match"
 
@@ -348,16 +378,30 @@ class ModbusRTUParser:
                 self.frames_skipped += 1
                 return "matched"
             if buf_len >= 9:
-                _, qty = struct.unpack_from(">HH", buf, 2)
+                start_addr, qty = struct.unpack_from(">HH", buf, 2)
                 byte_count = buf[6]
                 if 1 <= qty <= MAX_MODBUS_WRITE_QTY and byte_count == qty * 2:
                     req_len = 7 + byte_count + 2
                     if buf_len < req_len:
                         return "need_more"
                     if verify_crc16(memoryview(buf)[:req_len]):
+                        if self._is_target(slave, fc):
+                            regs = struct.unpack_from(f">{qty}H", buf, 7)
+                            transactions.append(
+                                ModbusTransaction(
+                                    slave_id=slave,
+                                    function_code=fc,
+                                    start_addr=start_addr,
+                                    quantity=qty,
+                                    registers=regs,
+                                    timestamp=ts,
+                                )
+                            )
+                            self.frames_matched += 1
+                        else:
+                            self.frames_skipped += 1
                         del buf[:req_len]
                         self._pending = None
-                        self.frames_skipped += 1
                         return "matched"
             return "no_match"
 
