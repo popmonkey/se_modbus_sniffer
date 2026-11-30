@@ -1,6 +1,6 @@
 # SolarEdge RS485-1 Passive Modbus Sniffer
 
-Lightweight Python 3 daemon that **passively** sniffs a SolarEdge `RS485-1` Modbus RTU bus over a Waveshare RS485-to-Ethernet raw TCP stream and publishes dual LG Chem `RESU10H` battery telemetry to Home Assistant via MQTT Discovery.
+Lightweight Python 3 daemon that **passively** sniffs a SolarEdge `RS485-1` Modbus RTU bus over a Waveshare RS485-to-Ethernet raw TCP stream and publishes Meter, BI, and dual LG Chem `RESU10H` battery telemetry to Home Assistant via MQTT Discovery.
 
 ## Safety Guarantee
 
