@@ -37,7 +37,7 @@ class TestResu10hDecoder(unittest.TestCase):
         # 225: 254 -> 25.4 °C (avg / DC-DC temp)
         # 229: 7000 W (peak 10s discharge)
         regs = [0] * 29
-        regs[201 - 201] = 4
+        regs[201 - 201] = 3  # Active DC/DC regulating (Discharging because power < 0)
         regs[202 - 201] = 3985
         regs[203 - 201] = _u16_from_i16(-2450)
         regs[204 - 201] = 9800
@@ -91,7 +91,17 @@ class TestResu10hDecoder(unittest.TestCase):
         self.assertIsNone(d1["soh_percent"])
 
         regs[0] = 3
+        regs[2] = 0
+        self.assertEqual(decode_block_201(regs)["state"], "Active")
+
+        regs[2] = 1500
         self.assertEqual(decode_block_201(regs)["state"], "Charging")
+
+        regs[2] = _u16_from_i16(-981)
+        self.assertEqual(decode_block_201(regs)["state"], "Discharging")
+
+        regs[0] = 4
+        self.assertEqual(decode_block_201(regs)["state"], "Fault")
 
         regs[0] = 99
         self.assertEqual(decode_block_201(regs)["state"], "Unknown (99)")

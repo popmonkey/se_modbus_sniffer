@@ -12,9 +12,11 @@ BLOCK_FAULTS_START = 2001  # 0x07d1
 BLOCK_FAULTS_QTY = 10
 
 STATE_ENUM: Dict[int, str] = {
+    0: "Off",
     1: "Standby",
-    3: "Charging",
-    4: "Discharging",
+    2: "Initializing",
+    3: "Active",
+    4: "Fault",
 }
 
 
@@ -23,8 +25,18 @@ def to_i16(value: int) -> int:
     return value - 0x10000 if value >= 0x8000 else value
 
 
-def decode_state_enum(value: int) -> str:
-    """Map register 201 state code to human-readable string."""
+def decode_state_enum(value: int, active_power: Optional[int] = None) -> str:
+    """Map register 201 operating mode (+ optional active power) to human-readable state.
+
+    On LG Chem RESU10H, reg 201 == 3 means the DC/DC converter is active/regulating
+    for both charging (active_power > 0) and discharging (active_power < 0).
+    """
+    if value == 3 and active_power is not None:
+        if active_power > 0:
+            return "Charging"
+        if active_power < 0:
+            return "Discharging"
+        return "Active"
     return STATE_ENUM.get(value, f"Unknown ({value})")
 
 
@@ -42,6 +54,7 @@ def decode_block_201(registers: Sequence[int]) -> Dict[str, Any]:
         return to_i16(registers[addr - BLOCK_TELEMETRY_START])
 
     reg_201 = u16(201)
+    active_power = i16(203)
     reg_204 = u16(204)
     reg_205 = u16(205)
     reg_206 = u16(206)
@@ -54,10 +67,10 @@ def decode_block_201(registers: Sequence[int]) -> Dict[str, Any]:
     )
 
     return {
-        "state": decode_state_enum(reg_201),
+        "state": decode_state_enum(reg_201, active_power=active_power),
         "state_code": reg_201,
         "dc_bus_voltage": round(u16(202) * 0.1, 1),
-        "active_power": i16(203),
+        "active_power": active_power,
         "rated_nominal_capacity": reg_204,
         "full_available_capacity": reg_205,
         "remaining_energy": reg_206,
