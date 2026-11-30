@@ -22,8 +22,14 @@ from typing import Dict, Optional
 from se_modbus.config import Config, load_config
 from se_modbus.decoder import BatteryState
 from se_modbus.discover import BusDiscoveryTracker
-from se_modbus.modbus import ModbusRTUParser, ReadOnlyTcpStream
-from se_modbus.mqtt_publisher import MqttPublisher, should_publish
+from se_modbus.meter_decoder import MeterState
+from se_modbus.modbus import (
+    FC_READ_HOLDING_REGISTERS,
+    FC_READ_INPUT_REGISTERS,
+    ModbusRTUParser,
+    ReadOnlyTcpStream,
+)
+from se_modbus.mqtt_publisher import MqttPublisher, should_publish, should_publish_meter
 
 logger = logging.getLogger("se_modbus_sniffer")
 
@@ -91,15 +97,32 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    if not config.batteries:
-        logger.error("No target batteries configured; exiting.")
+    if not config.batteries and not config.meters:
+        logger.error("No target batteries or meters configured; exiting.")
         return 1
 
-    states: Dict[int, BatteryState] = {
+    battery_states: Dict[int, BatteryState] = {
         slave_id: BatteryState(pack_id=bat.pack_id, slave_id=slave_id)
         for slave_id, bat in config.batteries.items()
     }
-    parser = ModbusRTUParser(target_slaves=config.batteries.keys())
+    meter_states: Dict[int, MeterState] = {
+        slave_id: MeterState(meter_id=meter.meter_id, slave_id=slave_id)
+        for slave_id, meter in config.meters.items()
+    }
+
+    target_slaves = set(config.batteries.keys()) | set(config.meters.keys())
+    target_fcs = []
+    if config.batteries:
+        target_fcs.append(FC_READ_INPUT_REGISTERS)
+    if config.meters:
+        target_fcs.append(FC_READ_HOLDING_REGISTERS)
+    parser = ModbusRTUParser(target_slaves=target_slaves, target_function_codes=target_fcs)
+
+    meter_interval = (
+        config.meter_publish_interval_sec
+        if config.meter_publish_interval_sec is not None
+        else config.publish_interval_sec
+    )
 
     publisher: Optional[MqttPublisher] = None
     if not dry_run:
@@ -108,14 +131,24 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
     else:
         logger.info("Running in --dry-run mode (MQTT disabled)")
 
-    logger.info(
-        "Tracking %d battery pack(s): %s",
-        len(config.batteries),
-        ", ".join(
-            f"{b.pack_id}=slave {b.slave_id} ({b.name})"
-            for b in config.batteries.values()
-        ),
-    )
+    if config.batteries:
+        logger.info(
+            "Tracking %d battery pack(s): %s",
+            len(config.batteries),
+            ", ".join(
+                f"{b.pack_id}=slave {b.slave_id} ({b.name})"
+                for b in config.batteries.values()
+            ),
+        )
+    if config.meters:
+        logger.info(
+            "Tracking %d WattNode meter(s): %s",
+            len(config.meters),
+            ", ".join(
+                f"{m.meter_id}=slave {m.slave_id} ({m.name})"
+                for m in config.meters.values()
+            ),
+        )
 
     backoff = 1.0
     try:
@@ -153,35 +186,68 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
                     now = time.monotonic()
                     transactions = parser.feed(chunk, now=now)
                     for tx in transactions:
-                        bat = config.batteries.get(tx.slave_id)
-                        state = states.get(tx.slave_id)
-                        if bat is None or state is None:
-                            continue
+                        if tx.function_code == FC_READ_INPUT_REGISTERS:
+                            bat = config.batteries.get(tx.slave_id)
+                            state = battery_states.get(tx.slave_id)
+                            if bat is None or state is None:
+                                continue
 
-                        updated, urgent = state.update(tx.start_addr, tx.registers)
-                        if not updated:
-                            logger.debug(
-                                "Ignoring unhandled block from slave=%d addr=%d qty=%d",
-                                tx.slave_id,
-                                tx.start_addr,
-                                tx.quantity,
-                            )
-                            continue
+                            updated, urgent = state.update(tx.start_addr, tx.registers)
+                            if not updated:
+                                logger.debug(
+                                    "Ignoring unhandled battery block from slave=%d addr=%d qty=%d",
+                                    tx.slave_id,
+                                    tx.start_addr,
+                                    tx.quantity,
+                                )
+                                continue
 
-                        if dry_run:
-                            if should_publish(
-                                state, urgent, config.publish_interval_sec, now
-                            ):
-                                payload = state.to_payload(exclude_metrics=config.exclude_metrics)
-                                if payload:
-                                    state.last_published_ts = now
-                                    print(
-                                        f"[{bat.pack_id} | slave {bat.slave_id}] "
-                                        f"{json.dumps(payload, sort_keys=True)}",
-                                        flush=True,
+                            if dry_run:
+                                if should_publish(
+                                    state, urgent, config.publish_interval_sec, now
+                                ):
+                                    payload = state.to_payload(
+                                        exclude_metrics=config.exclude_metrics
                                     )
-                        elif publisher is not None:
-                            publisher.publish_state(bat, state, urgent=urgent, now=now)
+                                    if payload:
+                                        state.last_published_ts = now
+                                        print(
+                                            f"[battery:{bat.pack_id} | slave {bat.slave_id}] "
+                                            f"{json.dumps(payload, sort_keys=True)}",
+                                            flush=True,
+                                        )
+                            elif publisher is not None:
+                                publisher.publish_state(bat, state, urgent=urgent, now=now)
+
+                        elif tx.function_code == FC_READ_HOLDING_REGISTERS:
+                            meter = config.meters.get(tx.slave_id)
+                            mstate = meter_states.get(tx.slave_id)
+                            if meter is None or mstate is None:
+                                continue
+
+                            if not mstate.update(tx.start_addr, tx.registers):
+                                logger.debug(
+                                    "Ignoring unhandled meter block from slave=%d addr=%d qty=%d",
+                                    tx.slave_id,
+                                    tx.start_addr,
+                                    tx.quantity,
+                                )
+                                continue
+
+                            if dry_run:
+                                if should_publish_meter(mstate, meter_interval, now):
+                                    payload = mstate.to_payload(
+                                        exclude_metrics=config.exclude_meter_metrics
+                                    )
+                                    if payload:
+                                        mstate.last_published_ts = now
+                                        print(
+                                            f"[meter:{meter.meter_id} | slave {meter.slave_id}] "
+                                            f"{json.dumps(payload, sort_keys=True)}",
+                                            flush=True,
+                                        )
+                            elif publisher is not None:
+                                publisher.publish_meter_state(meter, mstate, now=now)
 
             except OSError as exc:
                 if stop_event.is_set():
@@ -243,6 +309,8 @@ def run_discover(
         slave_id: f"configured battery: {bat.pack_id} / {bat.name}"
         for slave_id, bat in config.batteries.items()
     }
+    for slave_id, meter in config.meters.items():
+        known_slaves[slave_id] = f"configured meter: {meter.meter_id} / {meter.name}"
 
     logger.info(
         "Starting read-only bus discovery on %s:%d for %.0fs (Ctrl-C to stop early)...",

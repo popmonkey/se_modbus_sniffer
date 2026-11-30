@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -16,6 +16,16 @@ class BatteryConfig:
     slave_id: int  # Modbus slave address (e.g. 15 or 14)
     name: str  # Display name in Home Assistant
     serial_number: str = ""
+    location: str = ""
+
+
+@dataclass(frozen=True)
+class MeterConfig:
+    """Configuration for a single WattNode Modbus meter."""
+
+    meter_id: str  # e.g. "production" or "grid"
+    slave_id: int  # Modbus slave address (e.g. 1 or 2)
+    name: str  # Display name in Home Assistant
     location: str = ""
 
 
@@ -33,7 +43,10 @@ class Config:
     publish_interval_sec: float
     tcp_timeout_sec: float
     batteries: Dict[int, BatteryConfig]  # keyed by Modbus slave_id
-    exclude_metrics: Tuple[str, ...] = ()  # empty = publish all metrics
+    exclude_metrics: Tuple[str, ...] = ()  # empty = publish all battery metrics
+    meters: Dict[int, MeterConfig] = field(default_factory=dict)  # keyed by Modbus slave_id
+    meter_publish_interval_sec: Optional[float] = None  # None = use publish_interval_sec
+    exclude_meter_metrics: Tuple[str, ...] = ()  # empty = publish all meter metrics
 
 
 DEFAULT_BATTERIES: List[Dict[str, Any]] = [
@@ -197,6 +210,7 @@ def load_config(config_path: Optional[Path] = None) -> Config:
     ws_cfg = data.get("waveshare") or {}
     mqtt_cfg = data.get("mqtt") or {}
     raw_batteries = data.get("batteries", DEFAULT_BATTERIES)
+    raw_meters = data.get("meters") or []
 
     batteries: Dict[int, BatteryConfig] = {}
     for entry in raw_batteries:
@@ -208,6 +222,18 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             slave_id=slave_id,
             name=str(entry.get("name") or f"LG Chem RESU10H ({slave_id})").strip(),
             serial_number=str(entry.get("serial_number") or "").strip(),
+            location=str(entry.get("location") or "").strip(),
+        )
+
+    meters: Dict[int, MeterConfig] = {}
+    for entry in raw_meters:
+        slave_id = int(entry["slave_id"])
+        if slave_id <= 0:
+            continue
+        meters[slave_id] = MeterConfig(
+            meter_id=str(entry["meter_id"]).strip(),
+            slave_id=slave_id,
+            name=str(entry.get("name") or f"WattNode Meter ({slave_id})").strip(),
             location=str(entry.get("location") or "").strip(),
         )
 
@@ -226,6 +252,34 @@ def load_config(config_path: Optional[Path] = None) -> Config:
         elif isinstance(raw_exclude, str):
             exclude_metrics = tuple(m.strip() for m in raw_exclude.split(",") if m.strip())
 
+    exclude_meter_metrics: Tuple[str, ...] = ()
+    env_exclude_meter = os.environ.get("EXCLUDE_METER_METRICS")
+    if env_exclude_meter is not None:
+        exclude_meter_metrics = tuple(
+            m.strip() for m in env_exclude_meter.split(",") if m.strip()
+        )
+    elif "exclude_meter_metrics" in data and data["exclude_meter_metrics"] is not None:
+        raw_exclude_meter = data["exclude_meter_metrics"]
+        if isinstance(raw_exclude_meter, (list, tuple)):
+            exclude_meter_metrics = tuple(
+                str(m).strip() for m in raw_exclude_meter if str(m).strip()
+            )
+        elif isinstance(raw_exclude_meter, str):
+            exclude_meter_metrics = tuple(
+                m.strip() for m in raw_exclude_meter.split(",") if m.strip()
+            )
+
+    publish_interval_sec = _env_float(
+        "PUBLISH_INTERVAL_SEC", float(data.get("publish_interval_sec", 10.0))
+    )
+    raw_meter_interval = os.environ.get("METER_PUBLISH_INTERVAL_SEC", "").strip()
+    if raw_meter_interval:
+        meter_publish_interval_sec: Optional[float] = float(raw_meter_interval)
+    elif data.get("meter_publish_interval_sec") is not None:
+        meter_publish_interval_sec = float(data["meter_publish_interval_sec"])
+    else:
+        meter_publish_interval_sec = None
+
     return Config(
         waveshare_host=_env_str("WAVESHARE_HOST", str(ws_cfg.get("host") or "127.0.0.1")),
         waveshare_port=_env_int("WAVESHARE_PORT", int(ws_cfg.get("port", 4196))),
@@ -237,9 +291,10 @@ def load_config(config_path: Optional[Path] = None) -> Config:
         mqtt_base_topic=_env_str(
             "MQTT_BASE_TOPIC", str(mqtt_cfg.get("base_topic") or "solaredge_rs485")
         ).strip("/"),
-        publish_interval_sec=_env_float(
-            "PUBLISH_INTERVAL_SEC", float(data.get("publish_interval_sec", 10.0))
-        ),
+        publish_interval_sec=publish_interval_sec,
         batteries=batteries,
         exclude_metrics=exclude_metrics,
+        meters=meters,
+        meter_publish_interval_sec=meter_publish_interval_sec,
+        exclude_meter_metrics=exclude_meter_metrics,
     )

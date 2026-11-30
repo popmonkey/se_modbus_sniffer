@@ -8,14 +8,17 @@ Lightweight Python 3 daemon for Raspberry Pi (3B+ / Debian / Raspberry Pi OS) th
 
 ## What It Decodes
 
-Tracks two LG Chem `RESU10H` packs (default Slaves `15` and `14`, `FC 04` Read Input Registers) while cleanly skipping traffic for other slaves on the bus (e.g., Slaves `1` & `2` using `FC 03`):
+1. **LG Chem `RESU10H` Batteries** (default Slaves `15` and `14`, `FC 04` Read Input Registers):
+   - **Block `201` (`0x00c9`) × 29 registers:** State enum (`Standby` / `Charging` / `Discharging`), DC bus voltage & current, active power, rated/full/remaining Wh, continuous/dynamic/peak 10s charge & discharge limits, min/max/avg temperatures, plus `soe_percent` and `soh_percent`.
+   - **Block `2001` (`0x07d1`) × 10 registers:** Fault/alarm bitmasks (`fault_active` binary sensor + `fault_registers` non-zero `reg:0xhex` list or `"none"`).
+2. **WattNode Modbus Meters** (optional `meters:` in `config.yaml`, e.g., Slaves `1` & `2`, `FC 03` Read Holding Registers, CDAB float32):
+   - **Block `1000` (`0x03e8`) × 34 registers:** `power`, `power_a/b/c`, `voltage_a/b/c`, `frequency`, `energy_sum`, `energy_pos`.
+   - **Block `1038` (`0x040e`) × 6 registers:** Fast (~1s) `power_a/b/c` and total `power`.
+   - **Block `1100` (`0x044c`) × 82 registers & Block `1138` (`0x0472`) × 30 registers:** `energy_neg`, `power_factor`, `reactive_power`, `apparent_power`, `current_a/b/c`.
 
-- **Block `201` (`0x00c9`) × 29 registers:** State enum (`Standby` / `Charging` / `Discharging`), DC bus voltage & current, active power, rated/full/remaining Wh, continuous/dynamic/peak 10s charge & discharge limits, min/max/avg temperatures, plus derived `soe_percent` and `soh_percent`.
-- **Block `2001` (`0x07d1`) × 10 registers:** Fault/alarm bitmasks (`fault_active` binary sensor + `fault_registers` non-zero `reg:0xhex` list or `"none"`).
+By default all 19 metrics per battery and all 17 metrics per configured meter are published. To filter out unwanted metrics in Home Assistant (and automatically clear excluded entities via empty retained discovery messages), list them under `exclude_metrics:` / `exclude_meter_metrics:` in `config.yaml` (or `EXCLUDE_METRICS` / `EXCLUDE_METER_METRICS` env vars).
 
-By default all 19 metrics per battery are published. To filter out unwanted metrics in Home Assistant (and automatically clear excluded entities via empty retained discovery messages), list them under `exclude_metrics:` in `config.yaml` (or comma-separated `EXCLUDE_METRICS` env var).
-
-Telemetry is throttled per pack to `PUBLISH_INTERVAL_SEC` (default `10s`), with **immediate** publishes whenever `state` or `fault_active` changes. MQTT Last Will and Testament (`{MQTT_BASE_TOPIC}/status`) tracks `online`/`offline` availability across all Home Assistant entities.
+Telemetry is throttled to `PUBLISH_INTERVAL_SEC` (default `10s`, with optional `meter_publish_interval_sec` / `METER_PUBLISH_INTERVAL_SEC` override for faster meter updates), with **immediate** publishes whenever a battery's `state` or `fault_active` changes. MQTT Last Will and Testament (`{MQTT_BASE_TOPIC}/status`) tracks `online`/`offline` availability across all Home Assistant entities.
 
 ## Installation (Raspberry Pi OS / Debian)
 

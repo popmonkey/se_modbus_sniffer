@@ -7,8 +7,9 @@ import logging
 import time
 from typing import Any, Collection, Dict, FrozenSet, List, Optional, Tuple
 
-from se_modbus.config import BatteryConfig, Config
+from se_modbus.config import BatteryConfig, Config, MeterConfig
 from se_modbus.decoder import BatteryState
+from se_modbus.meter_decoder import MeterState
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +197,182 @@ SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
 BINARY_SENSOR_KEYS: FrozenSet[str] = frozenset({"fault_active"})
 ALL_METRIC_KEYS: FrozenSet[str] = frozenset(key for key, _, _ in SENSOR_DEFINITIONS)
 
+METER_SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
+    (
+        "power",
+        "Active Power",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "power_a",
+        "Power Phase A",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "power_b",
+        "Power Phase B",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "power_c",
+        "Power Phase C",
+        {
+            "device_class": "power",
+            "state_class": "measurement",
+            "unit_of_measurement": "W",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "voltage_a",
+        "Voltage Phase A",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "voltage_b",
+        "Voltage Phase B",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "voltage_c",
+        "Voltage Phase C",
+        {
+            "device_class": "voltage",
+            "state_class": "measurement",
+            "unit_of_measurement": "V",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "current_a",
+        "Current Phase A",
+        {
+            "device_class": "current",
+            "state_class": "measurement",
+            "unit_of_measurement": "A",
+            "suggested_display_precision": 2,
+        },
+    ),
+    (
+        "current_b",
+        "Current Phase B",
+        {
+            "device_class": "current",
+            "state_class": "measurement",
+            "unit_of_measurement": "A",
+            "suggested_display_precision": 2,
+        },
+    ),
+    (
+        "current_c",
+        "Current Phase C",
+        {
+            "device_class": "current",
+            "state_class": "measurement",
+            "unit_of_measurement": "A",
+            "suggested_display_precision": 2,
+        },
+    ),
+    (
+        "frequency",
+        "Frequency",
+        {
+            "device_class": "frequency",
+            "state_class": "measurement",
+            "unit_of_measurement": "Hz",
+            "suggested_display_precision": 2,
+        },
+    ),
+    (
+        "power_factor",
+        "Power Factor",
+        {
+            "device_class": "power_factor",
+            "state_class": "measurement",
+            "suggested_display_precision": 3,
+        },
+    ),
+    (
+        "reactive_power",
+        "Reactive Power",
+        {
+            "device_class": "reactive_power",
+            "state_class": "measurement",
+            "unit_of_measurement": "var",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "apparent_power",
+        "Apparent Power",
+        {
+            "device_class": "apparent_power",
+            "state_class": "measurement",
+            "unit_of_measurement": "VA",
+            "suggested_display_precision": 1,
+        },
+    ),
+    (
+        "energy_sum",
+        "Net Energy",
+        {
+            "device_class": "energy",
+            "state_class": "total",
+            "unit_of_measurement": "kWh",
+            "suggested_display_precision": 3,
+        },
+    ),
+    (
+        "energy_pos",
+        "Positive Energy",
+        {
+            "device_class": "energy",
+            "state_class": "total_increasing",
+            "unit_of_measurement": "kWh",
+            "suggested_display_precision": 3,
+        },
+    ),
+    (
+        "energy_neg",
+        "Negative Energy",
+        {
+            "device_class": "energy",
+            "state_class": "total_increasing",
+            "unit_of_measurement": "kWh",
+            "suggested_display_precision": 3,
+        },
+    ),
+]
+
+ALL_METER_METRIC_KEYS: FrozenSet[str] = frozenset(
+    key for key, _, _ in METER_SENSOR_DEFINITIONS
+)
+
 
 def _ha_component(key: str) -> str:
     return "binary_sensor" if key in BINARY_SENSOR_KEYS else "sensor"
@@ -265,6 +442,62 @@ def build_removed_discovery_topics(
     return topics
 
 
+def build_meter_discovery_messages(
+    meter: MeterConfig,
+    base_topic: str,
+    exclude_metrics: Optional[Collection[str]] = None,
+) -> List[Tuple[str, Dict[str, Any]]]:
+    """Build Home Assistant MQTT Discovery (topic, payload_dict) pairs for one WattNode meter."""
+    device_id = f"wattnode_{meter.meter_id}"
+    state_topic = f"{base_topic}/meter_{meter.meter_id}/state"
+    availability_topic = f"{base_topic}/status"
+    excluded = set(exclude_metrics) if exclude_metrics else set()
+
+    device: Dict[str, Any] = {
+        "identifiers": [device_id],
+        "name": meter.name,
+        "manufacturer": "Continental Control Systems",
+        "model": "WattNode Modbus",
+    }
+
+    messages: List[Tuple[str, Dict[str, Any]]] = []
+    for key, display_name, extra in METER_SENSOR_DEFINITIONS:
+        if key in excluded:
+            continue
+        topic = f"homeassistant/sensor/{device_id}/{key}/config"
+        payload: Dict[str, Any] = {
+            "name": display_name,
+            "unique_id": f"{device_id}_{key}",
+            "object_id": f"{device_id}_{key}",
+            "state_topic": state_topic,
+            "value_template": f"{{{{ value_json.{key} }}}}",
+            "availability_topic": availability_topic,
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "device": device,
+        }
+        payload.update(extra)
+        messages.append((topic, payload))
+
+    return messages
+
+
+def build_removed_meter_discovery_topics(
+    meter: MeterConfig,
+    exclude_metrics: Optional[Collection[str]] = None,
+) -> List[str]:
+    """Return meter discovery topics to clear (empty retained payload) for excluded entities."""
+    device_id = f"wattnode_{meter.meter_id}"
+    excluded = set(exclude_metrics) if exclude_metrics else set()
+    if not excluded:
+        return []
+    return [
+        f"homeassistant/sensor/{device_id}/{key}/config"
+        for key, _, _ in METER_SENSOR_DEFINITIONS
+        if key in excluded
+    ]
+
+
 def should_publish(
     state: BatteryState,
     urgent: bool,
@@ -275,6 +508,19 @@ def should_publish(
     if not state.telemetry and not state.faults:
         return False
     if urgent or state.last_published_ts == 0.0:
+        return True
+    return (now - state.last_published_ts) >= interval_sec
+
+
+def should_publish_meter(
+    state: MeterState,
+    interval_sec: float,
+    now: float,
+) -> bool:
+    """Return True if the meter state has full blocks populated and interval elapsed."""
+    if "energy_pos" not in state.telemetry or "energy_neg" not in state.telemetry:
+        return False
+    if state.last_published_ts == 0.0:
         return True
     return (now - state.last_published_ts) >= interval_sec
 
@@ -394,12 +640,56 @@ class MqttPublisher:
         logger.debug("Skipping publish to %s (MQTT disconnected)", topic)
         return False
 
+    def publish_meter_state(
+        self,
+        meter: MeterConfig,
+        state: MeterState,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Publish WattNode meter JSON state if ready and interval elapsed."""
+        ts = time.monotonic() if now is None else now
+        interval = (
+            self._config.meter_publish_interval_sec
+            if self._config.meter_publish_interval_sec is not None
+            else self._config.publish_interval_sec
+        )
+        if not should_publish_meter(state, interval, ts):
+            return False
+
+        payload_dict = state.to_payload(exclude_metrics=self._config.exclude_meter_metrics)
+        if not payload_dict:
+            return False
+
+        topic = f"{self._config.mqtt_base_topic}/meter_{meter.meter_id}/state"
+        payload = json.dumps(payload_dict, separators=(",", ":"))
+
+        if self._connected:
+            result = self._client.publish(topic, payload=payload, qos=0, retain=False)
+            if result.rc != 0:
+                logger.warning("Failed to publish %s (rc=%s)", topic, result.rc)
+                return False
+            state.last_published_ts = ts
+            logger.debug("Published %s: %s", topic, payload)
+            return True
+
+        logger.debug("Skipping publish to %s (MQTT disconnected)", topic)
+        return False
+
     def _publish_discovery(self) -> None:
         if self._config.exclude_metrics:
             unknown = sorted(set(self._config.exclude_metrics) - ALL_METRIC_KEYS)
             if unknown:
                 logger.warning(
                     "Unknown metric(s) in exclude_metrics ignored: %s", ", ".join(unknown)
+                )
+        if self._config.exclude_meter_metrics:
+            unknown_meter = sorted(
+                set(self._config.exclude_meter_metrics) - ALL_METER_METRIC_KEYS
+            )
+            if unknown_meter:
+                logger.warning(
+                    "Unknown metric(s) in exclude_meter_metrics ignored: %s",
+                    ", ".join(unknown_meter),
                 )
 
         count = 0
@@ -420,6 +710,30 @@ class MqttPublisher:
             for topic in build_removed_discovery_topics(
                 battery,
                 exclude_metrics=self._config.exclude_metrics,
+            ):
+                self._client.publish(
+                    topic,
+                    payload="",
+                    qos=1,
+                    retain=True,
+                )
+                removed += 1
+        for meter in self._config.meters.values():
+            for topic, payload_dict in build_meter_discovery_messages(
+                meter,
+                self._config.mqtt_base_topic,
+                exclude_metrics=self._config.exclude_meter_metrics,
+            ):
+                self._client.publish(
+                    topic,
+                    payload=json.dumps(payload_dict, separators=(",", ":")),
+                    qos=1,
+                    retain=True,
+                )
+                count += 1
+            for topic in build_removed_meter_discovery_topics(
+                meter,
+                exclude_metrics=self._config.exclude_meter_metrics,
             ):
                 self._client.publish(
                     topic,

@@ -43,3 +43,26 @@ batteries:
     name: "LG Chem RESU10H Secondary"
     serial_number: "YOUR_SECONDARY_SERIAL"
     location: "Secondary"
+
+# Optional WattNode Modbus meters (FC 03) on RS485-1.
+# Optional separate throttle interval for meters (defaults to publish_interval_sec).
+# meter_publish_interval_sec: 2
+#
+# Optional list of meter metrics to exclude:
+#   power, power_a, power_b, power_c, voltage_a, voltage_b, voltage_c,
+#   current_a, current_b, current_c, frequency, power_factor,
+#   reactive_power, apparent_power, energy_sum, energy_pos, energy_neg
+# exclude_meter_metrics:
+#   - reactive_power
+#   - apparent_power
+
+meters:
+  - meter_id: "production"
+    slave_id: 1
+    name: "SolarEdge Meter 1 Production"
+    location: "Inverter"
+
+  - meter_id: "grid"
+    slave_id: 2
+    name: "SolarEdge Meter 2 Grid"
+    location: "Service Entry"
