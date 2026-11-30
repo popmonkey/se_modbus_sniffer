@@ -12,9 +12,9 @@ Lightweight Python 3 daemon for Raspberry Pi (3B+ / Debian / Raspberry Pi OS) th
    - **Block `201` (`0x00c9`) × 29 registers:** State enum (`Standby` / `Charging` / `Discharging`), DC bus voltage & current, active power, rated/full/remaining Wh, continuous/dynamic/peak 10s charge & discharge limits, min/max/avg temperatures, plus `soe_percent` and `soh_percent`.
    - **Block `2001` (`0x07d1`) × 10 registers:** Fault/alarm bitmasks (`fault_active` binary sensor + `fault_registers` non-zero `reg:0xhex` list or `"none"`).
 2. **WattNode Modbus Meters** (optional `meters:` in `config.yaml`, e.g., Slaves `1` & `2`, `FC 03` Read Holding Registers, CDAB float32):
-   - **Block `1000` (`0x03e8`) × 34 registers:** `power`, `power_a/b/c`, `voltage_a/b/c`, `frequency`, `energy_sum`, `energy_pos`.
+   - **Block `1000` (`0x03e8`) × 34 registers:** `power`, `power_a/b/c`, `voltage_a/b/c`, `frequency`, `energy_net`, `energy_exported` / `energy_imported` (respects per-meter `invert_direction` so Grid E+I matches SolarEdge's `+` = export convention).
    - **Block `1038` (`0x040e`) × 6 registers:** Fast (~1s) `power_a/b/c` and total `power`.
-   - **Block `1100` (`0x044c`) × 82 registers & Block `1138` (`0x0472`) × 30 registers:** `energy_neg`, `power_factor`, `reactive_power`, `apparent_power`, `current_a/b/c`.
+   - **Block `1100` (`0x044c`) × 82 registers & Block `1138` (`0x0472`) × 30 registers:** `energy_imported` / `energy_exported`, `power_factor`, `reactive_power`, `apparent_power`, `current_a/b/c`.
 
 By default all 19 metrics per battery and all 17 metrics per configured meter are published. To filter out unwanted metrics in Home Assistant (and automatically clear excluded entities via empty retained discovery messages), list them under `exclude_metrics:` / `exclude_meter_metrics:` in `config.yaml` (or `EXCLUDE_METRICS` / `EXCLUDE_METER_METRICS` env vars).
 

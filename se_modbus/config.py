@@ -27,6 +27,7 @@ class MeterConfig:
     slave_id: int  # Modbus slave address (e.g. 1 or 2)
     name: str  # Display name in Home Assistant
     location: str = ""
+    invert_direction: bool = False  # True for Grid E+I meter (matches SolarEdge sign convention)
 
 
 @dataclass(frozen=True)
@@ -235,6 +236,7 @@ def load_config(config_path: Optional[Path] = None) -> Config:
             slave_id=slave_id,
             name=str(entry.get("name") or f"WattNode Meter ({slave_id})").strip(),
             location=str(entry.get("location") or "").strip(),
+            invert_direction=bool(entry.get("invert_direction", False)),
         )
 
     mqtt_password = os.environ.get("MQTT_PASSWORD")

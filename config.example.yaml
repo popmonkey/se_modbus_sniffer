@@ -51,7 +51,7 @@ batteries:
 # Optional list of meter metrics to exclude:
 #   power, power_a, power_b, power_c, voltage_a, voltage_b, voltage_c,
 #   current_a, current_b, current_c, frequency, power_factor,
-#   reactive_power, apparent_power, energy_sum, energy_pos, energy_neg
+#   reactive_power, apparent_power, energy_net, energy_exported, energy_imported
 # exclude_meter_metrics:
 #   - reactive_power
 #   - apparent_power
@@ -61,8 +61,11 @@ meters:
     slave_id: 1
     name: "SolarEdge Meter 1 Production"
     location: "Inverter"
+    invert_direction: false
 
   - meter_id: "grid"
     slave_id: 2
     name: "SolarEdge Meter 2 Grid"
     location: "Service Entry"
+    # SolarEdge flips raw WattNode sign on the E+I grid meter so +power = export
+    invert_direction: true

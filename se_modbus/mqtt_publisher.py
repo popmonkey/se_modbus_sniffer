@@ -338,7 +338,7 @@ METER_SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
         },
     ),
     (
-        "energy_sum",
+        "energy_net",
         "Net Energy",
         {
             "device_class": "energy",
@@ -348,8 +348,8 @@ METER_SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
         },
     ),
     (
-        "energy_pos",
-        "Positive Energy",
+        "energy_exported",
+        "Energy Exported",
         {
             "device_class": "energy",
             "state_class": "total_increasing",
@@ -358,8 +358,8 @@ METER_SENSOR_DEFINITIONS: List[Tuple[str, str, Dict[str, Any]]] = [
         },
     ),
     (
-        "energy_neg",
-        "Negative Energy",
+        "energy_imported",
+        "Energy Imported",
         {
             "device_class": "energy",
             "state_class": "total_increasing",
@@ -486,16 +486,20 @@ def build_removed_meter_discovery_topics(
     meter: MeterConfig,
     exclude_metrics: Optional[Collection[str]] = None,
 ) -> List[str]:
-    """Return meter discovery topics to clear (empty retained payload) for excluded entities."""
+    """Return meter discovery topics to clear (empty retained payload) for excluded/migrated entities."""
     device_id = f"wattnode_{meter.meter_id}"
     excluded = set(exclude_metrics) if exclude_metrics else set()
-    if not excluded:
-        return []
-    return [
-        f"homeassistant/sensor/{device_id}/{key}/config"
-        for key, _, _ in METER_SENSOR_DEFINITIONS
-        if key in excluded
+    topics: List[str] = [
+        # Legacy topics from before energy_pos/energy_neg/energy_sum were renamed
+        f"homeassistant/sensor/{device_id}/energy_pos/config",
+        f"homeassistant/sensor/{device_id}/energy_neg/config",
+        f"homeassistant/sensor/{device_id}/energy_sum/config",
     ]
+    if excluded:
+        for key, _, _ in METER_SENSOR_DEFINITIONS:
+            if key in excluded:
+                topics.append(f"homeassistant/sensor/{device_id}/{key}/config")
+    return topics
 
 
 def should_publish(
@@ -518,7 +522,7 @@ def should_publish_meter(
     now: float,
 ) -> bool:
     """Return True if the meter state has full blocks populated and interval elapsed."""
-    if "energy_pos" not in state.telemetry or "energy_neg" not in state.telemetry:
+    if "energy_exported" not in state.telemetry or "energy_imported" not in state.telemetry:
         return False
     if state.last_published_ts == 0.0:
         return True

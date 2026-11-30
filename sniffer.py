@@ -106,7 +106,11 @@ def run_daemon(config: Config, dry_run: bool = False) -> int:
         for slave_id, bat in config.batteries.items()
     }
     meter_states: Dict[int, MeterState] = {
-        slave_id: MeterState(meter_id=meter.meter_id, slave_id=slave_id)
+        slave_id: MeterState(
+            meter_id=meter.meter_id,
+            slave_id=slave_id,
+            invert_direction=meter.invert_direction,
+        )
         for slave_id, meter in config.meters.items()
     }
 
